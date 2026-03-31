@@ -1,0 +1,11 @@
+node_modules
+dist
+.turbo
+.DS_Store
+.superpowers
+extension/.vite
+extension/dist
+server/dist
+server/.data
+coverage
+
