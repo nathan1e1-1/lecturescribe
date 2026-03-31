@@ -63,14 +63,12 @@ export const lectureDocumentSchema = z.object({
 });
 export type LectureDocument = z.infer<typeof lectureDocumentSchema>;
 
-export const structuredLectureSchema = lectureDocumentSchema.omit({
-  id: true,
-  title: true,
-  fileCount: true,
-  createdAt: true,
-  status: true,
-  remoteDocumentId: true,
-  rawTranscript: true,
+export const structuredLectureSchema = z.object({
+  topic: z.string().min(1),
+  subtopics: z.array(subtopicSchema).min(1),
+  keyTerms: z.array(keyTermSchema).min(1),
+  summary: z.string().min(1),
+  learningObjectives: z.array(z.string().min(1)).min(1),
 });
 export type StructuredLecture = z.infer<typeof structuredLectureSchema>;
 
@@ -105,6 +103,8 @@ export const popupSessionSchema = z.object({
   status: sessionStatusSchema,
   sourceType: inputSourceSchema.optional(),
   fileCount: z.number().int().positive().optional(),
+  processingStartedAt: z.string().optional(),
+  processingStageStartedAt: z.string().optional(),
   startedAt: z.string().nullable(),
   elapsedSeconds: z.number().nonnegative(),
   maxDurationSeconds: z.number().positive(),

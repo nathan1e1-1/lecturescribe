@@ -89,6 +89,8 @@ const normalizeStoredDocument = (document: LectureDocument) => ({
   remoteDocumentId: document.remoteDocumentId ?? document.id,
 });
 
+const nowIso = () => new Date().toISOString();
+
 export const MainApp = () => {
   const {
     session,
@@ -201,11 +203,29 @@ export const MainApp = () => {
       }
 
       const stored = await getDocument(targetId);
-      setCurrentDocument(stored ?? null);
+      if (!stored) {
+        setCurrentDocument(null);
+        const latestSession = usePopupStore.getState().session;
+        if (selectedDocumentId === targetId) {
+          setSelectedDocumentId(null);
+        }
+        if (
+          latestSession?.documentId === targetId &&
+          (latestSession.status === "ready" || latestSession.status === "error")
+        ) {
+          setSession(null);
+        }
+        if (hydrated) {
+          setUiError("The last structured note could not be loaded locally, so LectureScribe returned to Home.");
+        }
+        return;
+      }
+
+      setCurrentDocument(stored);
     };
 
     void maybeLoadDocument();
-  }, [selectedDocumentId, session?.documentId]);
+  }, [hydrated, selectedDocumentId, session?.documentId, setSelectedDocumentId, setSession]);
 
   const filteredDocuments = useMemo(() => {
     const normalized = searchQuery.trim().toLowerCase();
@@ -231,6 +251,7 @@ export const MainApp = () => {
         await deleteRecording(currentSession.sessionId);
       }
       await refreshDocuments();
+      setCurrentDocument(document);
       setSelectedDocumentId(document.id);
       setSession({
         ...currentSession,
@@ -238,6 +259,7 @@ export const MainApp = () => {
         documentId: document.id,
         processingStage: "completed",
         processingProgress: 100,
+        processingStageStartedAt: nowIso(),
         error: undefined,
       });
       return;
@@ -268,6 +290,7 @@ export const MainApp = () => {
 
       await saveDocument(fallbackDocument);
       await refreshDocuments();
+      setCurrentDocument(fallbackDocument);
       setSelectedDocumentId(fallbackDocument.id);
       setSession({
         ...currentSession,
@@ -275,16 +298,23 @@ export const MainApp = () => {
         documentId: fallbackDocument.id,
         processingStage: "failed",
         processingProgress: 100,
+        processingStageStartedAt: nowIso(),
         error: result.error ?? "Structured note generation failed.",
       });
       return;
     }
+
+    const stageChanged = currentSession.processingStage !== result.stage;
 
     setSession({
       ...currentSession,
       status: "processing",
       processingStage: result.stage,
       processingProgress: result.progress,
+      processingStartedAt: currentSession.processingStartedAt ?? nowIso(),
+      processingStageStartedAt: stageChanged
+        ? nowIso()
+        : currentSession.processingStageStartedAt ?? nowIso(),
       error: undefined,
     });
   };
@@ -305,6 +335,7 @@ export const MainApp = () => {
         setSession({
           ...session,
           status: "error",
+          processingStageStartedAt: nowIso(),
           error: error instanceof Error ? error.message : "Unable to poll processing status",
         });
       }
@@ -373,6 +404,8 @@ export const MainApp = () => {
       jobId: created.jobId,
       processingStage: "uploaded",
       processingProgress: 15,
+      processingStartedAt: latestSession.processingStartedAt ?? nowIso(),
+      processingStageStartedAt: latestSession.processingStageStartedAt ?? nowIso(),
       error: undefined,
     });
   };
@@ -497,7 +530,7 @@ export const MainApp = () => {
       sessionId: latestSession.sessionId,
       blob,
       mimeType,
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso(),
     });
 
     setSession({
@@ -508,6 +541,8 @@ export const MainApp = () => {
       elapsedSeconds,
       processingStage: "uploaded",
       processingProgress: 10,
+      processingStartedAt: nowIso(),
+      processingStageStartedAt: nowIso(),
       error: undefined,
     });
 
@@ -527,6 +562,7 @@ export const MainApp = () => {
       setSession({
         ...current,
         status: "error",
+        processingStageStartedAt: nowIso(),
         error: error instanceof Error ? error.message : "Upload failed",
       });
     }
@@ -551,6 +587,8 @@ export const MainApp = () => {
       status: "uploading",
       processingStage: "uploaded",
       processingProgress: 10,
+      processingStartedAt: latestSession.processingStartedAt ?? nowIso(),
+      processingStageStartedAt: nowIso(),
       error: undefined,
     });
 
@@ -570,6 +608,7 @@ export const MainApp = () => {
       setSession({
         ...current,
         status: "error",
+        processingStageStartedAt: nowIso(),
         error: error instanceof Error ? error.message : "Upload failed",
       });
     }
@@ -588,6 +627,8 @@ export const MainApp = () => {
       sourceType: "upload",
       fileCount: uploadQueue.length,
       status: "uploading",
+      processingStartedAt: nowIso(),
+      processingStageStartedAt: nowIso(),
       startedAt: null,
       elapsedSeconds: 0,
       maxDurationSeconds: MAX_DURATION_SECONDS,
@@ -615,11 +656,14 @@ export const MainApp = () => {
         jobId: created.jobId,
         processingStage: "uploaded",
         processingProgress: 15,
+        processingStartedAt: nextSession.processingStartedAt ?? nowIso(),
+        processingStageStartedAt: nextSession.processingStageStartedAt ?? nowIso(),
       });
     } catch (error) {
       setSession({
         ...nextSession,
         status: "error",
+        processingStageStartedAt: nowIso(),
         error: error instanceof Error ? error.message : "Upload failed",
       });
     }
@@ -668,6 +712,8 @@ export const MainApp = () => {
       status: "processing",
       processingStage: "structuring",
       processingProgress: 70,
+      processingStartedAt: latestSession.processingStartedAt ?? nowIso(),
+      processingStageStartedAt: nowIso(),
       error: undefined,
     });
 
@@ -678,11 +724,14 @@ export const MainApp = () => {
         status: "processing",
         processingStage: "structuring",
         processingProgress: 70,
+        processingStartedAt: latestSession.processingStartedAt ?? nowIso(),
+        processingStageStartedAt: nowIso(),
       });
     } catch (error) {
       setSession({
         ...latestSession,
         status: "error",
+        processingStageStartedAt: nowIso(),
         error: error instanceof Error ? error.message : "Unable to retry note generation",
       });
     }
@@ -836,6 +885,17 @@ export const MainApp = () => {
                 : undefined
             }
           />
+        )}
+
+        {visiblePage === "result" && !currentDocument && (
+          <section className="rounded-[28px] border border-ink/10 bg-paper p-5 shadow-card">
+            <p className="text-xs uppercase tracking-[0.3em] text-ink/45">Structured Notes</p>
+            <h1 className="mt-2 font-display text-4xl text-ink">Loading your latest note</h1>
+            <p className="mt-3 text-sm leading-6 text-ink/65">
+              LectureScribe is restoring the saved document view. If that note is unavailable, the side
+              panel will return to Home automatically.
+            </p>
+          </section>
         )}
       </div>
     </div>

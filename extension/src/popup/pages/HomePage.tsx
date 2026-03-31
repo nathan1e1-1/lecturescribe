@@ -182,6 +182,15 @@ export const HomePage = ({
           }
         />
       )}
+      {session?.status === "error" && !session.jobId && session.sourceType === "upload" && (
+        <StatusBanner
+          tone="error"
+          message={
+            session.error ??
+            "Audio processing could not start. Adjust the upload queue and try again."
+          }
+        />
+      )}
       <div className="rounded-[28px] border border-pine/20 bg-pine/5 p-4">
         <p className="text-xs uppercase tracking-[0.3em] text-pine/70">Future export seam</p>
         <p className="mt-2 font-display text-2xl text-ink">Obsidian-ready</p>

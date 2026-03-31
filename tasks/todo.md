@@ -43,3 +43,29 @@
 - Outcome: Shifted LectureScribe into a side-panel-first extension, reduced the popup to a launcher, added inline preview plus expand-to-tab reading, and implemented ordered multi-file upload that produces one combined structured note. The server now accepts multiple upload files, transcribes them in request order, concatenates the transcript in that same order, and returns one document with upload metadata.
 - Verification: `npm run build -w shared` passed. `npm run test -w server` passed with 8/8 tests, including the new multi-file job and router upload coverage. `npm run typecheck` passed across `shared`, `server`, and `extension`. `npm run build` passed and produced the updated extension bundle with popup and side-panel entrypoints.
 - Risks or follow-ups: Manual Chrome verification is still required for real microphone capture in the side panel, multi-file upload against a live backend/OpenAI key, popup-to-side-panel opening behavior, and expand-to-tab reading inside Chrome itself.
+
+## Side Panel Bugfix: Home + Structured Notes
+
+- [x] Reproduce and trace the blank side-panel shell after opening Home
+- [x] Fix stale selected-note/session handling so the app returns to Home when a saved note is missing
+- [x] Tighten result handoff so completed or fallback notes are set in view immediately after processing
+- [x] Re-run verification commands and capture the results below
+
+## Side Panel Bugfix Review
+
+- Outcome: Fixed the side panel getting stranded on the workspace shell when a stale result document ID was present without a locally stored note, and made completed/fallback notes populate the result view immediately after processing.
+- Verification: `npm run test -w server` passed with 8/8 tests. `npm run typecheck` passed. `npm run build` passed.
+- Risks or follow-ups: A real Chrome/manual check is still needed to confirm the Home screen renders after reload with stale state and that live upload/recording transitions into the structured-note preview with a working backend and valid audio.
+
+## Structured Notes + Progress Fixes
+
+- [x] Trace why successful transcript generation still falls back instead of producing structured notes
+- [x] Fix the server-side structured-note validation to match the shape requested from the model
+- [x] Preserve processing-stage timing so progress does not visually restart after tab switches
+- [x] Re-run verification commands and capture the results below
+
+## Structured Notes + Progress Review
+
+- Outcome: Fixed a schema mismatch that could reject valid model output and force transcript-only fallback, and persisted processing-stage timing so the progress indicator no longer resets when leaving History and returning Home.
+- Verification: `npm run test -w server` passed with 9/9 tests. `npm run typecheck` passed. `npm run build` passed.
+- Risks or follow-ups: A real browser run with valid audio and a live OpenAI key is still required to confirm the structured-note output quality on actual lecture content and to observe real processing times for longer uploads.

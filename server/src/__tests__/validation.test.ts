@@ -5,6 +5,24 @@ import { structuredLectureSchema } from "@lecturescribe/shared";
 import { loadEnv } from "../config/env";
 
 describe("validation", () => {
+  it("accepts the structured note shape returned by the prompt", () => {
+    const result = structuredLectureSchema.safeParse({
+      topic: "Photosynthesis",
+      subtopics: [
+        {
+          title: "Light-dependent reactions",
+          explanation: "These reactions capture energy from sunlight.",
+          keyPoints: ["They produce ATP and NADPH"],
+        },
+      ],
+      keyTerms: [{ term: "Chlorophyll", definition: "Pigment that absorbs light." }],
+      summary: "Photosynthesis converts light energy into chemical energy.",
+      learningObjectives: ["Describe the major stages of photosynthesis"],
+    });
+
+    expect(result.success).toBe(true);
+  });
+
   it("rejects malformed structured lecture payloads", () => {
     const result = structuredLectureSchema.safeParse({
       topic: "Photosynthesis",
@@ -12,8 +30,6 @@ describe("validation", () => {
       keyTerms: [],
       summary: "",
       learningObjectives: [],
-      sourceType: "microphone",
-      durationSeconds: 12,
     });
 
     expect(result.success).toBe(false);
