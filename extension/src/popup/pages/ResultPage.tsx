@@ -1,4 +1,4 @@
-import type { LectureDocument } from "@lecturescribe/shared";
+import type { LectureDocument, RetryMode } from "@lecturescribe/shared";
 
 import { StatusBanner } from "../components/StatusBanner";
 
@@ -9,6 +9,8 @@ interface ResultPageProps {
   onRetryStructuring?: () => void;
   onExpand?: () => void;
   expanded?: boolean;
+  errorMessage?: string;
+  retryMode?: RetryMode;
 }
 
 export const ResultPage = ({
@@ -18,7 +20,22 @@ export const ResultPage = ({
   onRetryStructuring,
   onExpand,
   expanded = false,
-}: ResultPageProps) => (
+  errorMessage,
+  retryMode,
+}: ResultPageProps) => {
+  const hasTranscriptFallback = Boolean(document.rawTranscript?.trim());
+  const effectiveRetryMode =
+    retryMode ?? (hasTranscriptFallback ? "transcript" : "source");
+  const fallbackMessage =
+    effectiveRetryMode === "transcript"
+      ? "Structured notes are not ready yet. The raw transcript has been preserved so you can retry note generation."
+      : effectiveRetryMode === "source"
+        ? "Transcription failed with the configured provider before a transcript fallback was preserved. You can retry processing if the original audio is still available on the server."
+        : "Transcription failed with the configured provider before a transcript fallback was preserved, and the original audio is no longer available on the server. Re-upload or re-record the lecture to try again.";
+  const retryLabel =
+    effectiveRetryMode === "transcript" ? "Retry note generation" : "Retry processing";
+
+  return (
   <div className={`space-y-4 ${expanded ? "mx-auto max-w-4xl px-6 py-6" : ""}`}>
     <section className="rounded-[28px] border border-ink/10 bg-paper p-5 shadow-card">
       <div className="flex items-start justify-between gap-3">
@@ -48,11 +65,12 @@ export const ResultPage = ({
         <div className="mt-4 space-y-3">
           <StatusBanner
             tone="warning"
-            message="Structured notes are not ready yet. The raw transcript has been preserved so you can retry note generation."
+            message={fallbackMessage}
           />
-          {onRetryStructuring && (
+          {errorMessage && <StatusBanner tone="error" message={errorMessage} />}
+          {onRetryStructuring && effectiveRetryMode !== "unavailable" && (
             <button type="button" onClick={onRetryStructuring} className="rounded-full bg-pine px-4 py-2 text-sm text-paper">
-              Retry note generation
+              {retryLabel}
             </button>
           )}
         </div>
@@ -110,4 +128,5 @@ export const ResultPage = ({
       )}
     </section>
   </div>
-);
+  );
+};

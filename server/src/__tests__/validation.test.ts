@@ -35,12 +35,35 @@ describe("validation", () => {
     expect(result.success).toBe(false);
   });
 
-  it("fails clearly when OPENAI_API_KEY is missing", () => {
+  it("fails clearly when OPENAI_API_KEY is missing for OpenAI-backed configurations", () => {
     expect(() =>
       loadEnv({
         PORT: "3001",
+        TRANSCRIPTION_PROVIDER: "openai",
+        STRUCTURING_PROVIDER: "openai",
         OPENAI_API_KEY: "",
       }),
     ).toThrow(/OPENAI_API_KEY is required/);
+  });
+
+  it("defaults transcription to Groq and requires GROQ_API_KEY", () => {
+    expect(() =>
+      loadEnv({
+        PORT: "3001",
+        STRUCTURING_PROVIDER: "groq",
+        GROQ_API_KEY: "",
+      }),
+    ).toThrow(/GROQ_API_KEY is required/i);
+  });
+
+  it("allows Groq-backed configurations without OPENAI_API_KEY", () => {
+    expect(() =>
+      loadEnv({
+        PORT: "3001",
+        TRANSCRIPTION_PROVIDER: "groq",
+        STRUCTURING_PROVIDER: "groq",
+        GROQ_API_KEY: "groq-key",
+      }),
+    ).not.toThrow();
   });
 });

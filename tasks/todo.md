@@ -69,3 +69,81 @@
 - Outcome: Fixed a schema mismatch that could reject valid model output and force transcript-only fallback, and persisted processing-stage timing so the progress indicator no longer resets when leaving History and returning Home.
 - Verification: `npm run test -w server` passed with 9/9 tests. `npm run typecheck` passed. `npm run build` passed.
 - Risks or follow-ups: A real browser run with valid audio and a live OpenAI key is still required to confirm the structured-note output quality on actual lecture content and to observe real processing times for longer uploads.
+
+## Resilient Processing + Retry Recovery
+
+- [x] Trace the post-transcription `404` and retry failure through persisted server state plus client polling
+- [x] Persist and recover job snapshots so polling and retry survive backend restarts
+- [x] Keep the side panel in a reconnecting processing state on transient polling failures instead of failing immediately
+- [x] Add restart-aware tests for job lookup and retry recovery, then rerun verification
+
+## Resilient Recovery Review
+
+- Outcome: Job snapshots are now a durable recovery source for polling and retry, the server can recover completed or failed jobs after restart, and the side panel stays in a reconnecting processing state instead of dropping to terminal failure on the first `404` or network miss.
+- Verification: `npm run test -w server` passed with 15/15 tests. `npm run typecheck` passed across `shared`, `server`, and `extension`. `npm run build` passed across the full workspace.
+- Risks or follow-ups: The remaining proof is a live browser run against the local backend to confirm that an actual upload or recording recovers cleanly when the backend is briefly unavailable or restarted mid-job.
+
+## Retry Recovery Follow-up
+
+- [x] Reproduce the remaining `Transcript fallback not found for retry` failure from the retry path
+- [x] Add a regression test for stale failed snapshots that are missing transcripts while fallback data exists
+- [x] Merge transcript fallback data into incomplete persisted snapshots before retry recovery
+- [x] Re-run server tests plus full typecheck/build verification
+
+## Retry Recovery Follow-up Review
+
+- Outcome: Retry recovery now reconciles stale failed snapshots with their saved transcript fallback instead of letting the incomplete snapshot shadow the valid retry data.
+- Verification: `npm run test -w server` passed with 16/16 tests. `npm run typecheck` passed. `npm run build` passed.
+- Risks or follow-ups: A manual browser retry after restarting the backend is still the final proof that the previously stuck fallback note now recovers correctly in the live extension flow.
+
+## Retry Root Cause Investigation
+
+- [x] Inspect live persisted job snapshots and compare them against the retry assumptions in code
+- [x] Test the hypothesis that some failed jobs never had a transcript fallback to begin with
+- [x] Split retry behavior between transcript-backed retry, full reprocessing retry, and truly unavailable retry
+- [x] Tighten the side-panel retry UI so it only targets the matching failed session and uses accurate messaging
+
+## Retry Root Cause Review
+
+- Outcome: The recurring 404s were coming from two different causes: stale snapshots shadowing valid fallback data in some cases, and jobs that failed with a connection error before any transcript was preserved in others. The backend now retries full processing when source audio still exists, returns a specific `409` when retry is impossible, and the result UI no longer falsely claims that a transcript was preserved when it was not.
+- Verification: `npm run test -w server` passed with 19/19 tests. `npm run typecheck` passed. `npm run build` passed.
+- Risks or follow-ups: The final check is a live browser retry on one of the existing failed notes after restarting the backend and reloading the extension bundle, to confirm the new non-404 message or full-retry path appears in the real UI.
+
+## Transcription Reliability + Honest Failure States
+
+- [x] Add bounded transcription retry for transient OpenAI/provider failures
+- [x] Classify failure kinds and persist explicit retryability metadata on job snapshots
+- [x] Return honest retry modes to the extension so fallback UI can distinguish transcript retry, source-audio retry, and unavailable retry
+- [x] Re-run server tests, typecheck, and build verification
+
+## Transcription Reliability Review
+
+- Outcome: Added bounded server-side transcription retry with failure classification, persisted failure metadata plus retry mode on jobs, and updated the side-panel result state so it no longer guesses whether retry should regenerate notes, restart full processing, or be disabled entirely. Pre-transcript failures now stay honest, and transient transcription failures get multiple attempts before becoming terminal.
+- Verification: `npm run test -w server` passed with 28/28 tests. `npm run typecheck` passed across `shared`, `server`, and `extension`. `npm run build` passed across the full workspace.
+- Risks or follow-ups: The remaining proof is a live browser run against the local backend with a real OpenAI key to confirm that a transient provider failure recovers automatically in practice and that retry messaging in the side panel matches the real server state for existing failed notes.
+
+## Hybrid Transcription Swap
+
+- [x] Add provider-aware backend configuration for Groq transcription plus OpenAI structuring
+- [x] Split the backend into transcription and note-structuring adapters behind a shared processor contract
+- [x] Add provider diagnostics and keep the extension retry flow stable with clearer pre-transcript messaging
+- [x] Re-run server tests, typecheck, and build verification
+
+## Hybrid Transcription Review
+
+- Outcome: LectureScribe now uses a configurable provider layer with Groq as the default transcription backend and OpenAI retained for structured note generation. The server exposes safe local diagnostics for provider selection and key presence, while the extension continues using the same job contract and now describes pre-transcript failures as transcription-provider failures instead of generic processing failures.
+- Verification: `npm run test -w server` passed with 33/33 tests. `npm run typecheck` passed across `shared`, `server`, and `extension`. `npm run build` passed across the full workspace.
+- Risks or follow-ups: Real end-to-end validation still requires restarting the backend with `GROQ_API_KEY` and `OPENAI_API_KEY` set, reloading the built extension, and verifying that a short uploaded lecture reaches structured notes through the Groq transcription path.
+
+## Groq Structured Notes Swap
+
+- [x] Add configurable Groq-backed structuring provider and make it the default
+- [x] Update env validation so OpenAI is optional unless an OpenAI provider is selected
+- [x] Keep diagnostics and provider factory output aligned with the new structuring default
+- [x] Re-run server tests, typecheck, and build verification
+
+## Groq Structured Notes Review
+
+- Outcome: LectureScribe now defaults to Groq for both transcription and structured-note generation, while still allowing OpenAI to be selected through config if needed. The backend no longer requires `OPENAI_API_KEY` for the normal testing path, and diagnostics now show Groq as the active provider for both stages when using defaults.
+- Verification: `npm run test -w server` passed with 34/34 tests. `npm run typecheck` passed across `shared`, `server`, and `extension`. `npm run build` passed across the full workspace.
+- Risks or follow-ups: The remaining proof is a live upload against the restarted backend with `GROQ_API_KEY` set, to confirm Groq’s current free-tier model accepts the existing `response_format: json_object` request shape for structured notes in practice.

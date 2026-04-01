@@ -7,6 +7,34 @@ import {
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:3001";
 
+export type ApiErrorKind =
+  | "network_unavailable"
+  | "job_not_found"
+  | "retry_not_found"
+  | "retry_unavailable"
+  | "server_error";
+
+export class ApiError extends Error {
+  readonly kind: ApiErrorKind;
+  readonly status?: number;
+
+  constructor(kind: ApiErrorKind, message: string, status?: number) {
+    super(message);
+    this.name = "ApiError";
+    this.kind = kind;
+    this.status = status;
+  }
+}
+
+const parseErrorMessage = async (response: Response, fallbackMessage: string) => {
+  try {
+    const payload = (await response.json()) as { error?: string };
+    return payload.error ?? fallbackMessage;
+  } catch {
+    return fallbackMessage;
+  }
+};
+
 export const createJob = async (input: {
   sourceType: InputSource;
   durationSeconds: number;
@@ -37,26 +65,84 @@ export const createJob = async (input: {
   });
 
   if (!response.ok) {
-    throw new Error("Upload failed");
+    throw new ApiError(
+      "server_error",
+      await parseErrorMessage(response, "Upload failed"),
+      response.status,
+    );
   }
 
   return jobResponseSchema.parse(await response.json());
 };
 
 export const getJobStatus = async (jobId: string) => {
-  const response = await fetch(`${API_BASE_URL}/api/jobs/${jobId}`);
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}/api/jobs/${jobId}`);
+  } catch (error) {
+    throw new ApiError(
+      "network_unavailable",
+      error instanceof Error
+        ? `LectureScribe could not reach the backend: ${error.message}`
+        : "LectureScribe could not reach the backend.",
+    );
+  }
+
   if (!response.ok) {
-    throw new Error("Unable to fetch processing status");
+    if (response.status === 404) {
+      throw new ApiError(
+        "job_not_found",
+        await parseErrorMessage(response, "Processing job not found"),
+        response.status,
+      );
+    }
+
+    throw new ApiError(
+      "server_error",
+      await parseErrorMessage(response, "Unable to fetch processing status"),
+      response.status,
+    );
   }
   return jobStatusResponseSchema.parse(await response.json());
 };
 
 export const retryStructuring = async (jobId: string) => {
-  const response = await fetch(`${API_BASE_URL}/api/jobs/${jobId}/retry-structure`, {
-    method: "POST",
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}/api/jobs/${jobId}/retry-structure`, {
+      method: "POST",
+    });
+  } catch (error) {
+    throw new ApiError(
+      "network_unavailable",
+      error instanceof Error
+        ? `LectureScribe could not reach the backend: ${error.message}`
+        : "LectureScribe could not reach the backend.",
+    );
+  }
+
   if (!response.ok) {
-    throw new Error("Unable to retry note generation");
+    if (response.status === 404) {
+      throw new ApiError(
+        "retry_not_found",
+        await parseErrorMessage(response, "Unable to retry note generation"),
+        response.status,
+      );
+    }
+
+    if (response.status === 409) {
+      throw new ApiError(
+        "retry_unavailable",
+        await parseErrorMessage(response, "This lecture can no longer be retried."),
+        response.status,
+      );
+    }
+
+    throw new ApiError(
+      "server_error",
+      await parseErrorMessage(response, "Unable to retry note generation"),
+      response.status,
+    );
   }
   return jobStatusResponseSchema.parse(await response.json());
 };
@@ -71,7 +157,11 @@ export const downloadDocx = async (document: LectureDocument) => {
   );
 
   if (!response.ok) {
-    throw new Error("Unable to export this lecture");
+    throw new ApiError(
+      "server_error",
+      await parseErrorMessage(response, "Unable to export this lecture"),
+      response.status,
+    );
   }
 
   return response.blob();

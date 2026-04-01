@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 
-import type { PopupSession } from "@lecturescribe/shared";
+import type { AppSession } from "../../types/session";
 
 const stageLabel: Record<string, string> = {
   uploaded: "Uploading lecture audio",
@@ -20,8 +20,19 @@ const stageDetail: Record<string, string> = {
   failed: "Processing needs attention before the note can be completed.",
 };
 
+const reconnectDetail: Record<string, string> = {
+  uploaded:
+    "LectureScribe is reconnecting to the backend before upload state can continue. Your current processing context is preserved.",
+  transcribing:
+    "The transcript job is still being recovered. LectureScribe will resume polling automatically as soon as the backend responds again.",
+  structuring:
+    "LectureScribe is reconnecting while note generation finishes. The current transcript and stage context have been preserved.",
+  completed: "LectureScribe is reconnecting to restore the finished note.",
+  failed: "LectureScribe is reconnecting so you can recover the failed note state cleanly.",
+};
+
 const estimateProgress = (
-  stage: PopupSession["processingStage"],
+  stage: AppSession["processingStage"],
   baseProgress: number,
   elapsedSeconds: number,
 ) => {
@@ -45,7 +56,7 @@ const estimateProgress = (
 };
 
 interface ProcessingPageProps {
-  session: PopupSession;
+  session: AppSession;
 }
 
 export const ProcessingPage = ({ session }: ProcessingPageProps) => {
@@ -90,6 +101,7 @@ export const ProcessingPage = ({ session }: ProcessingPageProps) => {
   }, [anchorProgress, now, session.processingStage, stageStartedAt]);
 
   const currentStage = session.processingStage ?? "uploaded";
+  const isReconnecting = session.connectionState === "reconnecting";
 
   return (
     <div className="space-y-5">
@@ -100,9 +112,14 @@ export const ProcessingPage = ({ session }: ProcessingPageProps) => {
           The server job keeps running even if you close the side panel. LectureScribe will rehydrate the
           job state the next time you open it.
         </p>
+        {isReconnecting && (
+          <div className="mt-4 rounded-2xl border border-burnt/15 bg-burnt/10 px-4 py-3 text-sm text-ink/80">
+            Reconnecting to the LectureScribe server. Your processing job is still being recovered.
+          </div>
+        )}
         <div className="mt-6 rounded-2xl bg-oat p-4">
           <div className="flex items-center justify-between text-sm text-ink/70">
-            <span>{stageLabel[currentStage] ?? "Processing"}</span>
+            <span>{isReconnecting ? "Reconnecting to the server" : stageLabel[currentStage] ?? "Processing"}</span>
             <span>{displayedProgress}%</span>
           </div>
           <div className="mt-3 h-3 overflow-hidden rounded-full bg-paper">
@@ -112,7 +129,10 @@ export const ProcessingPage = ({ session }: ProcessingPageProps) => {
             />
           </div>
           <p className="mt-3 text-sm leading-6 text-ink/65">
-            {stageDetail[currentStage] ?? "LectureScribe is still processing your audio."}
+            {isReconnecting
+              ? reconnectDetail[currentStage] ??
+                "LectureScribe is reconnecting and will resume processing automatically."
+              : stageDetail[currentStage] ?? "LectureScribe is still processing your audio."}
           </p>
         </div>
       </section>

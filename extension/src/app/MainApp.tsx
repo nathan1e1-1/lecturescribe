@@ -4,10 +4,15 @@ import {
   createEmptyLectureDocument,
   type JobStatusResponse,
   type LectureDocument,
-  type PopupSession,
 } from "@lecturescribe/shared";
 
-import { createJob, downloadDocx, getJobStatus, retryStructuring } from "../lib/api";
+import {
+  ApiError,
+  createJob,
+  downloadDocx,
+  getJobStatus,
+  retryStructuring,
+} from "../lib/api";
 import {
   deleteDocument,
   deleteRecording,
@@ -22,6 +27,7 @@ import {
 } from "../lib/db";
 import { clearSessionSnapshot, loadSessionSnapshot, saveSessionSnapshot } from "../lib/storage";
 import { usePopupStore } from "../store/popupStore";
+import type { AppSession } from "../types/session";
 import { HistoryPage } from "../popup/pages/HistoryPage";
 import { HomePage } from "../popup/pages/HomePage";
 import { PermissionPage } from "../popup/pages/PermissionPage";
@@ -31,9 +37,12 @@ import { ResultPage } from "../popup/pages/ResultPage";
 
 const MAX_DURATION_SECONDS = 30 * 60;
 const WARNING_AT_SECONDS = 25 * 60;
+const POLL_BASE_DELAY_MS = 1500;
+const POLL_MAX_DELAY_MS = 8000;
+const MAX_JOB_NOT_FOUND_POLLS = 3;
 
 const getVisiblePage = (
-  session: PopupSession | null,
+  session: AppSession | null,
   activeTab: "home" | "history",
   selectedDocumentId: string | null,
 ) => {
@@ -91,6 +100,20 @@ const normalizeStoredDocument = (document: LectureDocument) => ({
 
 const nowIso = () => new Date().toISOString();
 
+const getPollDelay = (failures: number) =>
+  Math.min(POLL_MAX_DELAY_MS, POLL_BASE_DELAY_MS * 2 ** Math.max(0, failures));
+
+const getLastKnownStage = (current: AppSession) =>
+  current.processingStage ?? current.lastKnownJobStage ?? "uploaded";
+
+const buildReconnectMessage = (kind: AppSession["retryableErrorKind"]) => {
+  if (kind === "job_not_found") {
+    return "LectureScribe is restoring the processing job from saved state. It will keep checking automatically.";
+  }
+
+  return "LectureScribe is reconnecting to the backend. Processing will resume automatically when the server is reachable again.";
+};
+
 export const MainApp = () => {
   const {
     session,
@@ -127,7 +150,7 @@ export const MainApp = () => {
     mediaStreamRef.current = null;
   };
 
-  const computeElapsedSeconds = (current: PopupSession | null) => {
+  const computeElapsedSeconds = (current: AppSession | null) => {
     if (!current) {
       return 0;
     }
@@ -239,10 +262,16 @@ export const MainApp = () => {
   }, [documents, searchQuery]);
 
   const visiblePage = getVisiblePage(session, activeTab, selectedDocumentId);
+  const sessionMatchesCurrentDocument = Boolean(
+    currentDocument &&
+      session?.jobId &&
+      session.documentId &&
+      session.documentId === currentDocument.id,
+  );
 
   const handleJobStatus = async (
     result: JobStatusResponse,
-    currentSession: PopupSession,
+    currentSession: AppSession,
   ) => {
     if (result.status === "completed" && result.document) {
       const document = normalizeStoredDocument(result.document);
@@ -257,6 +286,12 @@ export const MainApp = () => {
         ...currentSession,
         status: "ready",
         documentId: document.id,
+        connectionState: "connected",
+        retryableErrorKind: undefined,
+        failureKind: undefined,
+        retryMode: undefined,
+        consecutivePollFailures: 0,
+        lastKnownJobStage: "completed",
         processingStage: "completed",
         processingProgress: 100,
         processingStageStartedAt: nowIso(),
@@ -266,16 +301,6 @@ export const MainApp = () => {
     }
 
     if (result.status === "failed") {
-      if (result.transcript) {
-        await saveTranscriptFallback({
-          jobId: result.jobId,
-          transcript: result.transcript,
-          sourceType: currentSession.sourceType ?? "microphone",
-          durationSeconds: currentSession.elapsedSeconds,
-          createdAt: new Date().toISOString(),
-        });
-      }
-
       const fallbackDocument = normalizeStoredDocument(
         result.document ??
           createEmptyLectureDocument({
@@ -288,6 +313,18 @@ export const MainApp = () => {
           }),
       );
 
+      if (result.transcript) {
+        await saveTranscriptFallback({
+          jobId: result.jobId,
+          transcript: result.transcript,
+          sourceType: currentSession.sourceType ?? "microphone",
+          fileCount: currentSession.fileCount,
+          documentId: fallbackDocument.id,
+          durationSeconds: currentSession.elapsedSeconds,
+          createdAt: new Date().toISOString(),
+        });
+      }
+
       await saveDocument(fallbackDocument);
       await refreshDocuments();
       setCurrentDocument(fallbackDocument);
@@ -296,6 +333,12 @@ export const MainApp = () => {
         ...currentSession,
         status: "error",
         documentId: fallbackDocument.id,
+        connectionState: "connected",
+        retryableErrorKind: undefined,
+        failureKind: result.failureKind,
+        retryMode: result.retryMode,
+        consecutivePollFailures: 0,
+        lastKnownJobStage: "failed",
         processingStage: "failed",
         processingProgress: 100,
         processingStageStartedAt: nowIso(),
@@ -309,6 +352,12 @@ export const MainApp = () => {
     setSession({
       ...currentSession,
       status: "processing",
+      connectionState: "connected",
+      retryableErrorKind: undefined,
+      failureKind: undefined,
+      retryMode: undefined,
+      consecutivePollFailures: 0,
+      lastKnownJobStage: result.stage,
       processingStage: result.stage,
       processingProgress: result.progress,
       processingStartedAt: currentSession.processingStartedAt ?? nowIso(),
@@ -327,19 +376,72 @@ export const MainApp = () => {
       return;
     }
 
+    const failureCount = session.consecutivePollFailures ?? 0;
     const timeout = window.setTimeout(async () => {
       try {
         const result = await getJobStatus(session.jobId!);
         await handleJobStatus(result, session);
       } catch (error) {
+        const latestSession = usePopupStore.getState().session;
+        if (!latestSession || latestSession.jobId !== session.jobId) {
+          return;
+        }
+
+        if (error instanceof ApiError) {
+          if (error.kind === "network_unavailable") {
+            setSession({
+              ...latestSession,
+              status: "processing",
+              connectionState: "reconnecting",
+              retryableErrorKind: error.kind,
+              failureKind: latestSession.failureKind,
+              retryMode: latestSession.retryMode,
+              consecutivePollFailures: failureCount + 1,
+              lastKnownJobStage: getLastKnownStage(latestSession),
+              processingStage: getLastKnownStage(latestSession),
+              processingStartedAt: latestSession.processingStartedAt ?? nowIso(),
+              error: buildReconnectMessage(error.kind),
+            });
+            return;
+          }
+
+          if (error.kind === "job_not_found") {
+            const nextFailures = failureCount + 1;
+            if (nextFailures < MAX_JOB_NOT_FOUND_POLLS) {
+              setSession({
+                ...latestSession,
+                status: "processing",
+                connectionState: "reconnecting",
+                retryableErrorKind: error.kind,
+                failureKind: latestSession.failureKind,
+                retryMode: latestSession.retryMode,
+                consecutivePollFailures: nextFailures,
+                lastKnownJobStage: getLastKnownStage(latestSession),
+                processingStage: getLastKnownStage(latestSession),
+                processingStartedAt: latestSession.processingStartedAt ?? nowIso(),
+                error: buildReconnectMessage(error.kind),
+              });
+              return;
+            }
+          }
+        }
+
         setSession({
-          ...session,
+          ...latestSession,
           status: "error",
+          connectionState: "connected",
+          retryableErrorKind: error instanceof ApiError ? error.kind : "server_error",
+          failureKind: latestSession.failureKind,
+          retryMode:
+            error instanceof ApiError && error.kind === "retry_unavailable"
+              ? "unavailable"
+              : latestSession.retryMode,
+          lastKnownJobStage: getLastKnownStage(latestSession),
           processingStageStartedAt: nowIso(),
           error: error instanceof Error ? error.message : "Unable to poll processing status",
         });
       }
-    }, 1500);
+    }, getPollDelay(failureCount));
 
     return () => {
       window.clearTimeout(timeout);
@@ -402,6 +504,12 @@ export const MainApp = () => {
       sourceType: "microphone",
       status: "processing",
       jobId: created.jobId,
+      connectionState: "connected",
+      retryableErrorKind: undefined,
+      failureKind: undefined,
+      retryMode: undefined,
+      consecutivePollFailures: 0,
+      lastKnownJobStage: "uploaded",
       processingStage: "uploaded",
       processingProgress: 15,
       processingStartedAt: latestSession.processingStartedAt ?? nowIso(),
@@ -537,6 +645,10 @@ export const MainApp = () => {
       ...latestSession,
       sourceType: "microphone",
       status: "uploading",
+      connectionState: "connected",
+      retryableErrorKind: undefined,
+      consecutivePollFailures: 0,
+      lastKnownJobStage: "uploaded",
       startedAt: null,
       elapsedSeconds,
       processingStage: "uploaded",
@@ -562,6 +674,11 @@ export const MainApp = () => {
       setSession({
         ...current,
         status: "error",
+        connectionState: "connected",
+        retryableErrorKind: error instanceof ApiError ? error.kind : "server_error",
+        failureKind: undefined,
+        retryMode: undefined,
+        lastKnownJobStage: "uploaded",
         processingStageStartedAt: nowIso(),
         error: error instanceof Error ? error.message : "Upload failed",
       });
@@ -585,6 +702,12 @@ export const MainApp = () => {
       ...latestSession,
       sourceType: "microphone",
       status: "uploading",
+      connectionState: "connected",
+      retryableErrorKind: undefined,
+      failureKind: undefined,
+      retryMode: undefined,
+      consecutivePollFailures: 0,
+      lastKnownJobStage: "uploaded",
       processingStage: "uploaded",
       processingProgress: 10,
       processingStartedAt: latestSession.processingStartedAt ?? nowIso(),
@@ -608,6 +731,11 @@ export const MainApp = () => {
       setSession({
         ...current,
         status: "error",
+        connectionState: "connected",
+        retryableErrorKind: error instanceof ApiError ? error.kind : "server_error",
+        failureKind: undefined,
+        retryMode: undefined,
+        lastKnownJobStage: "uploaded",
         processingStageStartedAt: nowIso(),
         error: error instanceof Error ? error.message : "Upload failed",
       });
@@ -622,11 +750,17 @@ export const MainApp = () => {
     setUiError(null);
     setActiveTab("home");
     setSelectedDocumentId(null);
-    const nextSession: PopupSession = {
+    const nextSession: AppSession = {
       sessionId: crypto.randomUUID(),
       sourceType: "upload",
       fileCount: uploadQueue.length,
       status: "uploading",
+      connectionState: "connected",
+      retryableErrorKind: undefined,
+      failureKind: undefined,
+      retryMode: undefined,
+      consecutivePollFailures: 0,
+      lastKnownJobStage: "uploaded",
       processingStartedAt: nowIso(),
       processingStageStartedAt: nowIso(),
       startedAt: null,
@@ -654,6 +788,12 @@ export const MainApp = () => {
         ...nextSession,
         status: "processing",
         jobId: created.jobId,
+        connectionState: "connected",
+        retryableErrorKind: undefined,
+        failureKind: undefined,
+        retryMode: undefined,
+        consecutivePollFailures: 0,
+        lastKnownJobStage: "uploaded",
         processingStage: "uploaded",
         processingProgress: 15,
         processingStartedAt: nextSession.processingStartedAt ?? nowIso(),
@@ -663,6 +803,10 @@ export const MainApp = () => {
       setSession({
         ...nextSession,
         status: "error",
+        connectionState: "connected",
+        retryableErrorKind: error instanceof ApiError ? error.kind : "server_error",
+        failureKind: undefined,
+        retryMode: undefined,
         processingStageStartedAt: nowIso(),
         error: error instanceof Error ? error.message : "Upload failed",
       });
@@ -710,8 +854,14 @@ export const MainApp = () => {
     setSession({
       ...latestSession,
       status: "processing",
-      processingStage: "structuring",
-      processingProgress: 70,
+      connectionState: "connected",
+      retryableErrorKind: undefined,
+      failureKind: undefined,
+      retryMode: undefined,
+      consecutivePollFailures: 0,
+      lastKnownJobStage: latestSession.retryMode === "source" ? "uploaded" : "structuring",
+      processingStage: latestSession.retryMode === "source" ? "uploaded" : "structuring",
+      processingProgress: latestSession.retryMode === "source" ? 10 : 70,
       processingStartedAt: latestSession.processingStartedAt ?? nowIso(),
       processingStageStartedAt: nowIso(),
       error: undefined,
@@ -722,17 +872,41 @@ export const MainApp = () => {
       await handleJobStatus(result, {
         ...latestSession,
         status: "processing",
-        processingStage: "structuring",
-        processingProgress: 70,
+        connectionState: "connected",
+        retryableErrorKind: undefined,
+        failureKind: undefined,
+        retryMode: undefined,
+        consecutivePollFailures: 0,
+        lastKnownJobStage: latestSession.retryMode === "source" ? "uploaded" : "structuring",
+        processingStage: latestSession.retryMode === "source" ? "uploaded" : "structuring",
+        processingProgress: latestSession.retryMode === "source" ? 10 : 70,
         processingStartedAt: latestSession.processingStartedAt ?? nowIso(),
         processingStageStartedAt: nowIso(),
       });
     } catch (error) {
+      const latest = usePopupStore.getState().session ?? latestSession;
       setSession({
-        ...latestSession,
+        ...latest,
         status: "error",
+        connectionState:
+          error instanceof ApiError && error.kind === "network_unavailable"
+            ? "reconnecting"
+            : "connected",
+        retryableErrorKind: error instanceof ApiError ? error.kind : "server_error",
+        failureKind: latest.failureKind,
+        retryMode:
+          error instanceof ApiError && error.kind === "retry_unavailable"
+            ? "unavailable"
+            : latest.retryMode,
+        consecutivePollFailures: latest.consecutivePollFailures ?? 0,
+        lastKnownJobStage: "structuring",
         processingStageStartedAt: nowIso(),
-        error: error instanceof Error ? error.message : "Unable to retry note generation",
+        error:
+          error instanceof Error
+            ? error.message
+            : latest.retryMode === "source"
+              ? "Unable to retry processing"
+              : "Unable to retry note generation",
       });
     }
   };
@@ -871,6 +1045,11 @@ export const MainApp = () => {
           <ResultPage
             document={currentDocument}
             onBack={goHome}
+            errorMessage={
+              currentDocument.status === "fallback" && sessionMatchesCurrentDocument
+                ? session?.error
+                : undefined
+            }
             onExport={() => {
               void exportDocument(currentDocument);
             }}
@@ -878,12 +1057,15 @@ export const MainApp = () => {
               void expandDocument(currentDocument);
             }}
             onRetryStructuring={
-              currentDocument.status === "fallback" && session?.jobId
+              currentDocument.status === "fallback" &&
+              sessionMatchesCurrentDocument &&
+              session?.retryMode !== "unavailable"
                 ? () => {
                     void retryCurrentStructuring();
                   }
                 : undefined
             }
+            retryMode={sessionMatchesCurrentDocument ? session?.retryMode : undefined}
           />
         )}
 

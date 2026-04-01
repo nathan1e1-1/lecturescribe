@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import type { LectureDocument, TranscriptFallback } from "@lecturescribe/shared";
@@ -12,12 +12,14 @@ export class FileStore {
   readonly uploadDir: string;
   readonly documentDir: string;
   readonly transcriptDir: string;
+  readonly jobDir: string;
 
   constructor(rootDir: string) {
     this.rootDir = rootDir;
     this.uploadDir = join(rootDir, "uploads");
     this.documentDir = join(rootDir, "documents");
     this.transcriptDir = join(rootDir, "transcripts");
+    this.jobDir = join(rootDir, "jobs");
   }
 
   async init() {
@@ -26,6 +28,7 @@ export class FileStore {
       ensureDir(this.uploadDir),
       ensureDir(this.documentDir),
       ensureDir(this.transcriptDir),
+      ensureDir(this.jobDir),
     ]);
   }
 
@@ -66,10 +69,50 @@ export class FileStore {
     await rm(path, { force: true });
   }
 
+  async saveJobSnapshot<JobSnapshot>(jobId: string, snapshot: JobSnapshot) {
+    await ensureDir(this.jobDir);
+    const path = join(this.jobDir, `${jobId}.json`);
+    await writeFile(path, JSON.stringify(snapshot, null, 2), "utf8");
+  }
+
+  async getJobSnapshot<JobSnapshot>(jobId: string): Promise<JobSnapshot | null> {
+    try {
+      const path = join(this.jobDir, `${jobId}.json`);
+      const content = await readFile(path, "utf8");
+      return JSON.parse(content) as JobSnapshot;
+    } catch {
+      return null;
+    }
+  }
+
+  async listJobSnapshots<JobSnapshot>() {
+    await ensureDir(this.jobDir);
+    const files = await readdir(this.jobDir);
+    const snapshots = await Promise.all(
+      files
+        .filter((file) => file.endsWith(".json"))
+        .map(async (file) => {
+          const content = await readFile(join(this.jobDir, file), "utf8");
+          return JSON.parse(content) as JobSnapshot;
+        }),
+    );
+
+    return snapshots;
+  }
+
   async purgeUpload(filePath: string, delayMs = 5 * 60 * 1000) {
     setTimeout(async () => {
       await rm(filePath, { force: true });
     }, delayMs).unref();
+  }
+
+  async pathExists(path: string) {
+    try {
+      await access(path);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async listStoredDocuments() {
@@ -87,4 +130,3 @@ export class FileStore {
     await writeFile(fullPath, JSON.stringify(payload, null, 2), "utf8");
   }
 }
-

@@ -1,5 +1,7 @@
-import type { LectureDocument, PopupSession } from "@lecturescribe/shared";
+import type { LectureDocument } from "@lecturescribe/shared";
 import { create } from "zustand";
+
+import type { AppSession } from "../types/session";
 
 export interface UploadQueueItem {
   id: string;
@@ -9,13 +11,13 @@ export interface UploadQueueItem {
 }
 
 interface PopupStoreState {
-  session: PopupSession | null;
+  session: AppSession | null;
   documents: LectureDocument[];
   activeTab: "home" | "history";
   selectedDocumentId: string | null;
   searchQuery: string;
   uploadQueue: UploadQueueItem[];
-  setSession: (session: PopupSession | null) => void;
+  setSession: (session: AppSession | null) => void;
   setDocuments: (documents: LectureDocument[]) => void;
   setActiveTab: (tab: "home" | "history") => void;
   setSelectedDocumentId: (id: string | null) => void;

@@ -5,7 +5,7 @@ import type { Request, Response } from "express";
 import { inputSourceSchema } from "@lecturescribe/shared";
 
 import { DocxExporter } from "../documents/docx-exporter";
-import { JobStore } from "../jobs/job-store";
+import { JobStore, RetryJobNotFoundError, RetryUnavailableError } from "../jobs/job-store";
 import { FileStore } from "../storage/file-store";
 
 const parseDuration = (value: unknown) => {
@@ -13,7 +13,11 @@ const parseDuration = (value: unknown) => {
   return Number.isFinite(numeric) && numeric >= 0 ? numeric : 0;
 };
 
-export const createRouter = (jobStore: JobStore, fileStore: FileStore) => {
+export const createRouter = (
+  jobStore: JobStore,
+  fileStore: FileStore,
+  diagnostics?: Record<string, unknown>,
+) => {
   const router = express.Router();
   const uploader = multer({
     dest: fileStore.uploadDir,
@@ -24,6 +28,12 @@ export const createRouter = (jobStore: JobStore, fileStore: FileStore) => {
   router.get("/health", (_req, res) => {
     res.json({ ok: true });
   });
+
+  if (diagnostics) {
+    router.get("/diagnostics", (_req, res) => {
+      res.json(diagnostics);
+    });
+  }
 
   router.post("/api/jobs", uploader.array("audio"), async (req: Request, res: Response) => {
     const sourceType = inputSourceSchema.safeParse(req.body.sourceType);
@@ -51,8 +61,8 @@ export const createRouter = (jobStore: JobStore, fileStore: FileStore) => {
     res.status(202).json(job);
   });
 
-  router.get("/api/jobs/:id", (req, res) => {
-    const job = jobStore.getJob(req.params.id);
+  router.get("/api/jobs/:id", async (req, res) => {
+    const job = await jobStore.getJob(req.params.id);
     if (!job) {
       return res.status(404).json({ error: "job not found" });
     }
@@ -65,9 +75,16 @@ export const createRouter = (jobStore: JobStore, fileStore: FileStore) => {
       const job = await jobStore.retryStructure(req.params.id);
       res.json(job);
     } catch (error) {
-      res.status(404).json({
-        error: error instanceof Error ? error.message : "retry failed",
-      });
+      const message = error instanceof Error ? error.message : "retry failed";
+      if (error instanceof RetryJobNotFoundError) {
+        return res.status(404).json({ error: message });
+      }
+
+      if (error instanceof RetryUnavailableError) {
+        return res.status(409).json({ error: message });
+      }
+
+      return res.status(500).json({ error: message });
     }
   });
 

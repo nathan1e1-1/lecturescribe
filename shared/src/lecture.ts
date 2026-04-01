@@ -32,6 +32,17 @@ export const processingStageSchema = z.enum([
 ]);
 export type ProcessingStage = z.infer<typeof processingStageSchema>;
 
+export const failureKindSchema = z.enum([
+  "transient_provider",
+  "auth",
+  "request",
+  "unknown",
+]);
+export type FailureKind = z.infer<typeof failureKindSchema>;
+
+export const retryModeSchema = z.enum(["transcript", "source", "unavailable"]);
+export type RetryMode = z.infer<typeof retryModeSchema>;
+
 export const subtopicSchema = z.object({
   title: z.string().min(1),
   explanation: z.string().min(1),
@@ -76,6 +87,8 @@ export const transcriptFallbackSchema = z.object({
   jobId: z.string().min(1),
   transcript: z.string().min(1),
   sourceType: inputSourceSchema,
+  fileCount: z.number().int().positive().optional(),
+  documentId: z.string().min(1).optional(),
   durationSeconds: z.number().nonnegative(),
   createdAt: z.string().min(1),
 });
@@ -95,6 +108,8 @@ export const jobStatusResponseSchema = z.object({
   document: lectureDocumentSchema.optional(),
   transcript: z.string().optional(),
   error: z.string().optional(),
+  failureKind: failureKindSchema.optional(),
+  retryMode: retryModeSchema.optional(),
 });
 export type JobStatusResponse = z.infer<typeof jobStatusResponseSchema>;
 
@@ -103,6 +118,20 @@ export const popupSessionSchema = z.object({
   status: sessionStatusSchema,
   sourceType: inputSourceSchema.optional(),
   fileCount: z.number().int().positive().optional(),
+  connectionState: z.enum(["connected", "reconnecting"]).optional(),
+  retryableErrorKind: z
+    .enum([
+      "network_unavailable",
+      "job_not_found",
+      "retry_not_found",
+      "retry_unavailable",
+      "server_error",
+    ])
+    .optional(),
+  failureKind: failureKindSchema.optional(),
+  retryMode: retryModeSchema.optional(),
+  consecutivePollFailures: z.number().int().nonnegative().optional(),
+  lastKnownJobStage: processingStageSchema.optional(),
   processingStartedAt: z.string().optional(),
   processingStageStartedAt: z.string().optional(),
   startedAt: z.string().nullable(),
@@ -123,24 +152,41 @@ export const createEmptyLectureDocument = (
     rawTranscript?: string;
     fileCount?: number;
   },
-): LectureDocument => ({
-  id: partial.id,
-  title: "Untitled Lecture",
-  topic: "Transcript available",
-  subtopics: [
-    {
-      title: "Transcript fallback",
-      explanation: "Structured note generation was not available for this recording yet.",
-      keyPoints: ["Use retry to generate structured notes once processing is available."],
-    },
-  ],
-  keyTerms: [{ term: "Transcript", definition: "Raw transcript preserved for retry and review." }],
-  summary: "This lecture currently has transcript-only fallback content.",
-  learningObjectives: ["Review the preserved transcript and retry structured note generation."],
-  sourceType: partial.sourceType,
-  fileCount: partial.fileCount,
-  durationSeconds: partial.durationSeconds,
-  createdAt: partial.createdAt,
-  rawTranscript: partial.rawTranscript,
-  status: "fallback",
-});
+): LectureDocument => {
+  const hasTranscript = Boolean(partial.rawTranscript?.trim());
+
+  return {
+    id: partial.id,
+    title: "Untitled Lecture",
+    topic: hasTranscript ? "Transcript available" : "Processing interrupted",
+    subtopics: [
+      hasTranscript
+        ? {
+            title: "Transcript fallback",
+            explanation: "Structured note generation was not available for this recording yet.",
+            keyPoints: ["Use retry to generate structured notes once processing is available."],
+          }
+        : {
+            title: "Transcription did not finish",
+            explanation:
+              "LectureScribe could not finish transcribing this audio before the processing request failed.",
+            keyPoints: ["Retry processing if the original audio is still available on the server."],
+          },
+    ],
+    keyTerms: hasTranscript
+      ? [{ term: "Transcript", definition: "Raw transcript preserved for retry and review." }]
+      : [{ term: "Processing", definition: "The lecture failed before a transcript could be preserved." }],
+    summary: hasTranscript
+      ? "This lecture currently has transcript-only fallback content."
+      : "This lecture failed before transcript preservation completed.",
+    learningObjectives: hasTranscript
+      ? ["Review the preserved transcript and retry structured note generation."]
+      : ["Retry processing from the original audio, or upload the lecture again if needed."],
+    sourceType: partial.sourceType,
+    fileCount: partial.fileCount,
+    durationSeconds: partial.durationSeconds,
+    createdAt: partial.createdAt,
+    rawTranscript: partial.rawTranscript,
+    status: "fallback",
+  };
+};

@@ -14,8 +14,10 @@ import type { LectureProcessor } from "../openai/lecture-processor";
 import { FileStore } from "../storage/file-store";
 
 class RouterProcessor implements LectureProcessor {
+  constructor(private readonly mode: "success" | "structure-fail" = "success") {}
+
   async transcribeAudio() {
-    return "Transcript";
+    return { transcript: "Transcript", attemptCount: 1 };
   }
 
   async generateStructuredDocument(input: {
@@ -26,6 +28,10 @@ class RouterProcessor implements LectureProcessor {
     createdAt: string;
     documentId: string;
   }): Promise<LectureDocument> {
+    if (this.mode === "structure-fail") {
+      throw new Error("structured parse failed");
+    }
+
     return {
       id: input.documentId,
       title: "Lecture",
@@ -51,47 +57,125 @@ class RouterProcessor implements LectureProcessor {
   }
 }
 
-const createTestApp = async () => {
-  const root = await mkdtemp(join(tmpdir(), "lecturescribe-router-"));
+const createTestApp = async (options?: {
+  root?: string;
+  processorMode?: "success" | "structure-fail";
+}) => {
+  const root = options?.root ?? (await mkdtemp(join(tmpdir(), "lecturescribe-router-")));
   const fileStore = new FileStore(root);
   await fileStore.init();
   const app = express();
-  app.use(createRouter(new JobStore(new RouterProcessor(), fileStore), fileStore));
-  return app;
+  app.use(
+    createRouter(
+      new JobStore(new RouterProcessor(options?.processorMode ?? "success"), fileStore),
+      fileStore,
+      {
+        transcription: { provider: "groq", hasRequiredKey: true },
+        structuring: { provider: "openai", hasRequiredKey: true },
+      },
+    ),
+  );
+  return { app, root, fileStore };
 };
 
 describe("createRouter", () => {
   it("accepts multiple files for upload jobs", async () => {
-    const app = await createTestApp();
-    const server = app.listen();
-
-    const response = await request(server)
+    const { app } = await createTestApp();
+    const response = await request(app)
       .post("/api/jobs")
       .field("sourceType", "upload")
       .field("durationSeconds", "0")
       .attach("audio", Buffer.from("one"), "part-1.webm")
       .attach("audio", Buffer.from("two"), "part-2.webm");
 
-    server.close();
-
     expect(response.status).toBe(202);
     expect(response.body.jobId).toBeTruthy();
   });
 
   it("rejects microphone jobs with multiple files", async () => {
-    const app = await createTestApp();
-    const server = app.listen();
-
-    const response = await request(server)
+    const { app } = await createTestApp();
+    const response = await request(app)
       .post("/api/jobs")
       .field("sourceType", "microphone")
       .field("durationSeconds", "12")
       .attach("audio", Buffer.from("one"), "lecture-1.webm")
       .attach("audio", Buffer.from("two"), "lecture-2.webm");
 
-    server.close();
-
     expect(response.status).toBe(400);
     expect(response.body.error).toMatch(/exactly one audio file/i);
+  });
+
+  it("serves persisted job status after a router restart", async () => {
+    const { app, root } = await createTestApp();
+    const created = await request(app)
+      .post("/api/jobs")
+      .field("sourceType", "upload")
+      .field("durationSeconds", "0")
+      .attach("audio", Buffer.from("one"), "part-1.webm");
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const restarted = await createTestApp({ root });
+    const status = await request(restarted.app).get(`/api/jobs/${created.body.jobId}`);
+
+    expect(status.status).toBe(200);
+    expect(status.body.status).toBe("completed");
+    expect(status.body.document?.topic).toBe("Lecture");
+  });
+
+  it("retries structuring from persisted fallback after a router restart", async () => {
+    const { app, root } = await createTestApp({ processorMode: "structure-fail" });
+    const created = await request(app)
+      .post("/api/jobs")
+      .field("sourceType", "upload")
+      .field("durationSeconds", "0")
+      .attach("audio", Buffer.from("one"), "part-1.webm");
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const restarted = await createTestApp({ root, processorMode: "success" });
+    const retried = await request(restarted.app).post(`/api/jobs/${created.body.jobId}/retry-structure`);
+
+    expect(retried.status).toBe(200);
+    expect(retried.body.status).toBe("completed");
+    expect(retried.body.document?.status).toBe("completed");
+  });
+
+  it("returns 409 when retry is impossible because no transcript or source audio remains", async () => {
+    const { app, fileStore } = await createTestApp();
+    const jobId = "retry-unavailable";
+    const documentId = "retry-unavailable-document";
+    const createdAt = new Date().toISOString();
+
+    await fileStore.saveJobSnapshot(jobId, {
+      jobId,
+      documentId,
+      sourceFiles: [{ filePath: join(fileStore.uploadDir, "missing.webm"), fileName: "missing.webm" }],
+      sourceType: "upload",
+      fileCount: 1,
+      durationSeconds: 0,
+      createdAt,
+      status: "failed",
+      stage: "failed",
+      progress: 100,
+      error: "Connection error.",
+    });
+
+    const response = await request(app).post(`/api/jobs/${jobId}/retry-structure`);
+
+    expect(response.status).toBe(409);
+    expect(response.body.error).toMatch(/failed before a transcript was preserved/i);
+  });
+
+  it("serves development diagnostics for provider wiring", async () => {
+    const { app } = await createTestApp();
+
+    const response = await request(app).get("/diagnostics");
+
+    expect(response.status).toBe(200);
+    expect(response.body.transcription.provider).toBeTruthy();
+    expect(response.body.structuring.provider).toBeTruthy();
+    expect(response.body.transcription).not.toHaveProperty("apiKey");
+    expect(response.body.structuring).not.toHaveProperty("apiKey");
   });
 });

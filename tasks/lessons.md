@@ -31,3 +31,33 @@ Use this file to capture corrections, recurring misses, and the rules that shoul
 - Situation: The structured-note validator required fields that the prompt never asked the model to return, so valid note output could be rejected and downgraded to transcript fallback.
 - Correction: Make the validation schema match the exact JSON shape requested from the model, then attach runtime metadata like `sourceType` and `durationSeconds` after validation.
 - Prevention rule: When validating model output, define a schema for the prompt contract itself rather than reusing a richer persisted-document schema with extra runtime-only fields.
+
+- Date: 2026-03-31
+- Situation: Polling and retry treated a single `404` or temporary backend loss as a terminal failure, which stranded transcript fallback even when the server could still recover the job from persisted state.
+- Correction: Persist explicit job snapshots on every stage transition, recover jobs from disk before returning `404`, and keep the client in a reconnecting processing state until repeated confirmed misses prove the job is gone.
+- Prevention rule: For async job workflows, never let the client treat the first polling miss as final unless the backend contract guarantees that miss is authoritative; use persisted recovery state plus bounded retry before surfacing a terminal error.
+
+- Date: 2026-03-31
+- Situation: Retry could still fail with `Transcript fallback not found for retry` when a stale failed job snapshot existed on disk without a transcript, even though the transcript fallback file had been saved correctly.
+- Correction: When recovering a persisted job snapshot, merge the saved transcript fallback into the snapshot before using it for polling or retry if the snapshot is incomplete.
+- Prevention rule: If multiple persistence layers can represent the same async job, recovery must reconcile them instead of trusting the first match blindly; prefer the most complete recoverable record.
+
+- Date: 2026-03-31
+- Situation: Some live failed jobs had no transcript fallback at all because they failed with a connection error before transcript preservation, but the extension still rendered them as transcript-backed fallback notes with a retry note-generation action.
+- Correction: Split retry behavior into three cases: transcript exists -> retry structuring, transcript missing but source audio still exists -> retry full processing, transcript missing and source audio is gone -> return a specific non-404 retry-unavailable error. Update the UI copy so it does not claim a preserved transcript when none exists.
+- Prevention rule: Do not collapse pre-transcript failures and transcript-backed fallback into the same user-facing state; if recovery prerequisites differ, the UI and API must model them separately.
+
+- Date: 2026-03-31
+- Situation: The retry/discovery fixes still left real jobs failing during transcription because the OpenAI transcription call was single-shot, so one transient connection/provider failure became a terminal failed job with no transcript.
+- Correction: Add bounded server-side transcription retry with explicit failure classification, persist the resulting failure kind/retry mode on job snapshots, and let the UI render retry actions from that contract instead of inferring from generic error strings.
+- Prevention rule: For third-party async processing steps, do not model transport/provider failures as final on the first attempt. Classify retryable vs permanent failures explicitly and surface those states all the way through the persisted job contract.
+
+- Date: 2026-03-31
+- Situation: Even after retry hardening, the backend still depended on a single provider-specific OpenAI transcription path, so a provider-level connectivity issue blocked uploads without a clean way to swap or diagnose the transcription backend.
+- Correction: Split transcription and structuring behind separate provider interfaces, make transcription provider selection env-driven, and expose a safe diagnostics endpoint that reports which provider and model are active without leaking secrets.
+- Prevention rule: When one external provider owns a critical pipeline stage, keep that stage behind a replaceable adapter and add non-secret diagnostics early so provider failures can be isolated without rewriting the rest of the backend.
+
+- Date: 2026-04-01
+- Situation: After moving transcription to Groq, the app still required OpenAI for structured notes, so quota errors on the OpenAI account continued to block end-to-end testing even though the backend had already been partially provider-split.
+- Correction: Move structured-note generation behind the same provider abstraction, make Groq the default for structuring too, and make OpenAI credentials conditional instead of globally required.
+- Prevention rule: Once a pipeline is provider-split, finish the split for any remaining mandatory stages before assuming the system is testable without the original vendor. Partial abstraction still leaves hard dependencies.
