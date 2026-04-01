@@ -3,9 +3,9 @@ dist
 .turbo
 .DS_Store
 .superpowers
+.worktrees
 extension/.vite
 extension/dist
 server/dist
 server/.data
 coverage
-
