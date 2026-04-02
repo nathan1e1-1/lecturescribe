@@ -147,3 +147,17 @@
 - Outcome: LectureScribe now defaults to Groq for both transcription and structured-note generation, while still allowing OpenAI to be selected through config if needed. The backend no longer requires `OPENAI_API_KEY` for the normal testing path, and diagnostics now show Groq as the active provider for both stages when using defaults.
 - Verification: `npm run test -w server` passed with 34/34 tests. `npm run typecheck` passed across `shared`, `server`, and `extension`. `npm run build` passed across the full workspace.
 - Risks or follow-ups: The remaining proof is a live upload against the restarted backend with `GROQ_API_KEY` set, to confirm Groq’s current free-tier model accepts the existing `response_format: json_object` request shape for structured notes in practice.
+
+## Security Hardening + Supabase Auth
+
+- [x] Add backend-proxied Supabase email/password auth routes with JWT verification and verified-email gating
+- [x] Persist user-owned documents and processing jobs into Supabase-backed cloud storage
+- [x] Move the side panel to an auth-required flow with cloud history import, sign-in, sign-up, reset password, and sign-out
+- [x] Add endpoint rate limiting, strict validation, upload limits, security middleware, environment examples, and automated secret scans
+- [x] Re-run security scans, typecheck, server tests, and full builds
+
+## Security Hardening + Supabase Auth Review
+
+- Outcome: LectureScribe now requires sign-in before recording or upload, verifies Supabase-backed sessions on protected routes, persists documents and jobs in cloud storage, imports legacy local notes once per user, and clears cached cloud notes on sign-out so saved content is no longer viewable from the extension after logout. The backend now enforces route-specific rate limits, strict request validation, explicit upload constraints, a non-wildcard CORS allowlist, and automated secret/bundle scans. The repo also includes a Supabase schema and `.env.example` for local setup.
+- Verification: `npm run typecheck` passed across `shared`, `server`, and `extension`. `npm run security:scan` passed. `npm run test` passed with 38/38 server tests when rerun outside the sandbox. `npm run build` passed across the full workspace and the post-build bundle scan passed.
+- Risks or follow-ups: Live Supabase integration has not been exercised from this environment yet, so sign-up/sign-in/reset flows still need a browser pass against a configured Supabase project. Google sign-in remains deferred. Diagnostics are development-only but still expose provider/config presence, so keep them disabled in production as currently wired.

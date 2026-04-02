@@ -1,5 +1,5 @@
 import { access, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
 import type { LectureDocument, TranscriptFallback } from "@lecturescribe/shared";
 
@@ -122,11 +122,5 @@ export class FileStore {
 
   getUploadPath(filename: string) {
     return join(this.uploadDir, filename);
-  }
-
-  async writeArbitraryJson(relativePath: string, payload: unknown) {
-    const fullPath = join(this.rootDir, relativePath);
-    await ensureDir(dirname(fullPath));
-    await writeFile(fullPath, JSON.stringify(payload, null, 2), "utf8");
   }
 }

@@ -4,6 +4,14 @@ import { structuredLectureSchema } from "@lecturescribe/shared";
 
 import { loadEnv } from "../config/env";
 
+const baseEnv = {
+  PORT: "3001",
+  SUPABASE_URL: "https://example.supabase.co",
+  SUPABASE_ANON_KEY: "anon-key",
+  SUPABASE_SERVICE_ROLE_KEY: "service-role-key",
+  CORS_ORIGIN: "http://localhost:3001,chrome-extension://abc123",
+};
+
 describe("validation", () => {
   it("accepts the structured note shape returned by the prompt", () => {
     const result = structuredLectureSchema.safeParse({
@@ -38,7 +46,7 @@ describe("validation", () => {
   it("fails clearly when OPENAI_API_KEY is missing for OpenAI-backed configurations", () => {
     expect(() =>
       loadEnv({
-        PORT: "3001",
+        ...baseEnv,
         TRANSCRIPTION_PROVIDER: "openai",
         STRUCTURING_PROVIDER: "openai",
         OPENAI_API_KEY: "",
@@ -49,7 +57,7 @@ describe("validation", () => {
   it("defaults transcription to Groq and requires GROQ_API_KEY", () => {
     expect(() =>
       loadEnv({
-        PORT: "3001",
+        ...baseEnv,
         STRUCTURING_PROVIDER: "groq",
         GROQ_API_KEY: "",
       }),
@@ -59,11 +67,21 @@ describe("validation", () => {
   it("allows Groq-backed configurations without OPENAI_API_KEY", () => {
     expect(() =>
       loadEnv({
-        PORT: "3001",
+        ...baseEnv,
         TRANSCRIPTION_PROVIDER: "groq",
         STRUCTURING_PROVIDER: "groq",
         GROQ_API_KEY: "groq-key",
       }),
     ).not.toThrow();
+  });
+
+  it("rejects wildcard CORS configuration now that auth is enabled", () => {
+    expect(() =>
+      loadEnv({
+        ...baseEnv,
+        GROQ_API_KEY: "groq-key",
+        CORS_ORIGIN: "chrome-extension://*",
+      }),
+    ).toThrow(/cannot contain wildcard entries/i);
   });
 });

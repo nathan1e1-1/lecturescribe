@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import type { InputSource, LectureDocument } from "@lecturescribe/shared";
 
+import { InMemoryCloudStore } from "../cloud/store";
 import { JobStore } from "../jobs/job-store";
 import {
   TranscriptionRequestFailedError,
@@ -100,8 +101,13 @@ const setupStore = async (
   await writeFile(uploadPath, "audio");
   await writeFile(uploadPathOne, "audio-one");
   await writeFile(uploadPathTwo, "audio-two");
-  const jobs = new JobStore(new FakeProcessor(mode), store);
-  return { jobs, uploadPath, uploadPathOne, uploadPathTwo, store };
+  const cloudStore = new InMemoryCloudStore();
+  await cloudStore.ensureProfile({
+    id: "11111111-1111-4111-8111-111111111111",
+    email: "student@example.com",
+  });
+  const jobs = new JobStore(new FakeProcessor(mode), store, cloudStore);
+  return { jobs, uploadPath, uploadPathOne, uploadPathTwo, store, cloudStore };
 };
 
 const waitForJobStatus = async (
@@ -111,7 +117,8 @@ const waitForJobStatus = async (
   attempts = 40,
 ) => {
   for (let attempt = 0; attempt < attempts; attempt += 1) {
-    const status = await jobs.getJob(jobId);
+    const status = await jobs.getJob(jobId, "11111111-1111-4111-8111-111111111111");
+
     if (status?.status === expectedStatus) {
       return status;
     }
@@ -122,10 +129,29 @@ const waitForJobStatus = async (
   throw new Error(`Timed out waiting for job ${jobId} to reach ${expectedStatus}`);
 };
 
+const waitForPersistedSnapshot = async (
+  store: FileStore,
+  jobId: string,
+  expectedStatus: "completed" | "failed",
+  attempts = 40,
+) => {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const snapshot = await store.getJobSnapshot<{ status: "completed" | "failed" | "processing" }>(jobId);
+    if (snapshot?.status === expectedStatus) {
+      return snapshot;
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+
+  throw new Error(`Timed out waiting for persisted job ${jobId} to reach ${expectedStatus}`);
+};
+
 describe("JobStore", () => {
   it("completes jobs and persists documents", async () => {
     const { jobs, uploadPath, store } = await setupStore("success");
     const created = jobs.createJob({
+      userId: "11111111-1111-4111-8111-111111111111",
       sourceFiles: [{ filePath: uploadPath, fileName: "sample.webm" }],
       sourceType: "microphone",
       durationSeconds: 42,
@@ -141,6 +167,7 @@ describe("JobStore", () => {
   it("preserves transcript fallback when structuring fails", async () => {
     const { jobs, uploadPath, store } = await setupStore("structure-fail");
     const created = jobs.createJob({
+      userId: "11111111-1111-4111-8111-111111111111",
       sourceFiles: [{ filePath: uploadPath, fileName: "sample.webm" }],
       sourceType: "microphone",
       durationSeconds: 42,
@@ -157,6 +184,7 @@ describe("JobStore", () => {
   it("marks pre-transcript transcription failures as retryable from source audio", async () => {
     const { jobs, uploadPath } = await setupStore("transcribe-fail-transient");
     const created = jobs.createJob({
+      userId: "11111111-1111-4111-8111-111111111111",
       sourceFiles: [{ filePath: uploadPath, fileName: "sample.webm" }],
       sourceType: "microphone",
       durationSeconds: 42,
@@ -178,6 +206,7 @@ describe("JobStore", () => {
 
     await store.saveJobSnapshot(jobId, {
       jobId,
+      userId: "11111111-1111-4111-8111-111111111111",
       documentId,
       sourceFiles: [],
       sourceType: "upload",
@@ -195,7 +224,7 @@ describe("JobStore", () => {
       canRetryFromSource: false,
     });
 
-    const status = await jobs.getJob(jobId);
+    const status = await jobs.getJob(jobId, "11111111-1111-4111-8111-111111111111");
     expect(status?.failureKind).toBe("auth");
     expect(status?.retryMode).toBe("unavailable");
   });
@@ -203,15 +232,20 @@ describe("JobStore", () => {
   it("can retry structuring from stored fallback after in-memory jobs are lost", async () => {
     const setup = await setupStore("structure-fail");
     const created = setup.jobs.createJob({
+      userId: "11111111-1111-4111-8111-111111111111",
       sourceFiles: [{ filePath: setup.uploadPath, fileName: "sample.webm" }],
       sourceType: "microphone",
       durationSeconds: 42,
     });
 
     await waitForJobStatus(setup.jobs, created.jobId, "failed");
+    await waitForPersistedSnapshot(setup.store, created.jobId, "failed");
 
-    const recoveredJobs = new JobStore(new FakeProcessor("success"), setup.store);
-    const retried = await recoveredJobs.retryStructure(created.jobId);
+    const recoveredJobs = new JobStore(new FakeProcessor("success"), setup.store, setup.cloudStore);
+    const retried = await recoveredJobs.retryStructure(
+      created.jobId,
+      "11111111-1111-4111-8111-111111111111",
+    );
 
     expect(retried.status).toBe("completed");
     expect(retried.document?.status).toBe("completed");
@@ -228,6 +262,7 @@ describe("JobStore", () => {
 
     await store.saveJobSnapshot(jobId, {
       jobId,
+      userId: "11111111-1111-4111-8111-111111111111",
       documentId,
       sourceFiles: [],
       sourceType: "upload",
@@ -250,7 +285,7 @@ describe("JobStore", () => {
       createdAt,
     });
 
-    const retried = await jobs.retryStructure(jobId);
+    const retried = await jobs.retryStructure(jobId, "11111111-1111-4111-8111-111111111111");
 
     expect(retried.status).toBe("completed");
     expect(retried.document?.status).toBe("completed");
@@ -265,6 +300,7 @@ describe("JobStore", () => {
 
     await store.saveJobSnapshot(jobId, {
       jobId,
+      userId: "11111111-1111-4111-8111-111111111111",
       documentId,
       sourceFiles: [{ filePath: uploadPath, fileName: "sample.webm" }],
       sourceType: "upload",
@@ -277,7 +313,7 @@ describe("JobStore", () => {
       error: "Connection error.",
     });
 
-    const retried = await jobs.retryStructure(jobId);
+    const retried = await jobs.retryStructure(jobId, "11111111-1111-4111-8111-111111111111");
 
     expect(retried.status).toBe("processing");
     expect(retried.stage).toBe("uploaded");
@@ -294,6 +330,7 @@ describe("JobStore", () => {
 
     await store.saveJobSnapshot(jobId, {
       jobId,
+      userId: "11111111-1111-4111-8111-111111111111",
       documentId,
       sourceFiles: [{ filePath: join(store.uploadDir, "missing.webm"), fileName: "missing.webm" }],
       sourceType: "upload",
@@ -306,7 +343,9 @@ describe("JobStore", () => {
       error: "Connection error.",
     });
 
-    await expect(jobs.retryStructure(jobId)).rejects.toThrow(
+    await expect(
+      jobs.retryStructure(jobId, "11111111-1111-4111-8111-111111111111"),
+    ).rejects.toThrow(
       "This lecture failed before a transcript was preserved",
     );
   });
@@ -314,6 +353,7 @@ describe("JobStore", () => {
   it("rehydrates persisted jobs after a restart and keeps them queryable", async () => {
     const setup = await setupStore("success");
     const created = setup.jobs.createJob({
+      userId: "11111111-1111-4111-8111-111111111111",
       sourceFiles: [{ filePath: setup.uploadPath, fileName: "sample.webm" }],
       sourceType: "microphone",
       durationSeconds: 42,
@@ -321,10 +361,13 @@ describe("JobStore", () => {
 
     await waitForJobStatus(setup.jobs, created.jobId, "completed");
 
-    const recoveredJobs = new JobStore(new FakeProcessor("success"), setup.store);
+    const recoveredJobs = new JobStore(new FakeProcessor("success"), setup.store, setup.cloudStore);
     await recoveredJobs.rehydratePersistedJobs();
 
-    const status = await recoveredJobs.getJob(created.jobId);
+    const status = await recoveredJobs.getJob(
+      created.jobId,
+      "11111111-1111-4111-8111-111111111111",
+    );
     expect(status?.status).toBe("completed");
     expect(status?.document?.topic).toBe("Cell Division");
   });
@@ -332,6 +375,7 @@ describe("JobStore", () => {
   it("concatenates upload transcripts in file order into one document", async () => {
     const { jobs, uploadPathOne, uploadPathTwo } = await setupStore("success");
     const created = jobs.createJob({
+      userId: "11111111-1111-4111-8111-111111111111",
       sourceFiles: [
         { filePath: uploadPathOne, fileName: "part-1.webm" },
         { filePath: uploadPathTwo, fileName: "part-2.webm" },

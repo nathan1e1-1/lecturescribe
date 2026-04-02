@@ -22,7 +22,7 @@ export const HistoryPage = ({
   <div className="space-y-4">
     <section className="rounded-[28px] border border-ink/10 bg-paper p-5 shadow-card">
       <p className="text-xs uppercase tracking-[0.3em] text-ink/45">History</p>
-      <h1 className="mt-2 font-display text-4xl text-ink">Your local lecture library</h1>
+      <h1 className="mt-2 font-display text-4xl text-ink">Your cloud lecture library</h1>
       <input
         value={query}
         onChange={(event) => onQueryChange(event.target.value)}
@@ -33,7 +33,7 @@ export const HistoryPage = ({
     <div className="space-y-3">
       {documents.length === 0 ? (
         <div className="rounded-[28px] border border-dashed border-ink/20 bg-oat/40 p-5 text-sm text-ink/65">
-          No saved lecture notes yet. Your completed sessions will appear here.
+          No saved lecture notes yet. Your completed sessions will appear here after they are saved to your account.
         </div>
       ) : (
         documents.map((document) => (
@@ -49,4 +49,3 @@ export const HistoryPage = ({
     </div>
   </div>
 );
-

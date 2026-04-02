@@ -9,6 +9,9 @@ import {
 const baseEnv: Env = {
   NODE_ENV: "test",
   PORT: 3001,
+  SUPABASE_URL: "https://example.supabase.co",
+  SUPABASE_ANON_KEY: "anon-key",
+  SUPABASE_SERVICE_ROLE_KEY: "service-role-key",
   OPENAI_API_KEY: "openai-key",
   OPENAI_STRUCTURING_MODEL: "gpt-4.1-mini",
   OPENAI_TRANSCRIPTION_MODEL: "whisper-1",
@@ -19,7 +22,16 @@ const baseEnv: Env = {
   STRUCTURING_PROVIDER: "groq",
   TRANSCRIPTION_TIMEOUT_MS: 25000,
   DATA_DIR: ".data",
-  CORS_ORIGIN: "*",
+  CORS_ORIGIN: "http://localhost:3001,chrome-extension://*",
+  AUTH_RATE_LIMIT_WINDOW_MS: 15 * 60 * 1000,
+  AUTH_RATE_LIMIT_MAX_ATTEMPTS: 5,
+  AUTH_REFRESH_RATE_LIMIT_MAX: 60,
+  JOB_MUTATION_RATE_LIMIT_MAX: 20,
+  JOB_POLL_RATE_LIMIT_MAX: 300,
+  DOCUMENT_RATE_LIMIT_MAX: 120,
+  HEALTH_RATE_LIMIT_WINDOW_MS: 60 * 1000,
+  HEALTH_RATE_LIMIT_MAX: 60,
+  DIAGNOSTICS_RATE_LIMIT_MAX: 10,
 };
 
 describe("provider factory", () => {

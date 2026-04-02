@@ -8,11 +8,12 @@
     "extension"
   ],
   "scripts": {
-    "build": "npm run build -w shared && npm run build -w server && npm run build -w extension",
+    "build": "npm run build -w shared && npm run build -w server && npm run build -w extension && npm run security:scan-bundle",
     "dev:server": "npm run dev -w server",
     "dev:extension": "npm run dev -w extension",
+    "security:scan": "node ./scripts/security/scan-secrets.mjs && node ./scripts/security/scan-extension-bundle.mjs --skip-missing",
+    "security:scan-bundle": "node ./scripts/security/scan-extension-bundle.mjs",
     "test": "npm run test -w server",
     "typecheck": "npm run typecheck -w shared && npm run typecheck -w server && npm run typecheck -w extension"
   }
 }
-

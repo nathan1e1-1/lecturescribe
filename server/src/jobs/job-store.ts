@@ -13,10 +13,12 @@ import {
 } from "@lecturescribe/shared";
 
 import { classifyOpenAIError, TranscriptionRequestFailedError } from "../openai/lecture-processor";
+import type { CloudStore } from "../cloud/store";
 import { FileStore } from "../storage/file-store";
 import type { LectureProcessor } from "../openai/lecture-processor";
 
 interface CreateJobInput {
+  userId: string;
   sourceFiles: Array<{
     filePath: string;
     fileName?: string;
@@ -27,6 +29,7 @@ interface CreateJobInput {
 
 interface InternalJob {
   jobId: string;
+  userId: string;
   documentId: string;
   sourceFiles: Array<{
     filePath: string;
@@ -47,6 +50,7 @@ interface InternalJob {
   attemptCount?: number;
   canRetryFromTranscript?: boolean;
   canRetryFromSource?: boolean;
+  updatedAt?: string;
 }
 
 type RecoverySource = "memory" | "job snapshot" | "transcript fallback" | "none";
@@ -88,6 +92,7 @@ export class JobStore {
   constructor(
     private readonly processor: LectureProcessor,
     private readonly fileStore: FileStore,
+    private readonly cloudStore: CloudStore,
   ) {}
 
   createJob(input: CreateJobInput) {
@@ -96,6 +101,7 @@ export class JobStore {
     const createdAt = new Date().toISOString();
     const job: InternalJob = {
       jobId,
+      userId: input.userId,
       documentId,
       sourceFiles: input.sourceFiles,
       sourceType: input.sourceType,
@@ -105,6 +111,7 @@ export class JobStore {
       status: "queued",
       stage: "uploaded",
       progress: 5,
+      updatedAt: createdAt,
     };
 
     this.jobs.set(jobId, job);
@@ -137,9 +144,9 @@ export class JobStore {
     }
   }
 
-  async getJob(jobId: string) {
+  async getJob(jobId: string, userId: string) {
     const { job, source } = await this.recoverJob(jobId);
-    if (!job) {
+    if (!job || job.userId !== userId) {
       return null;
     }
 
@@ -152,13 +159,29 @@ export class JobStore {
     return toResponse(job);
   }
 
-  async getDocument(documentId: string) {
-    return this.fileStore.getDocument(documentId);
+  async getDocument(documentId: string, userId: string) {
+    return this.cloudStore.getDocument(userId, documentId);
   }
 
-  async retryStructure(jobId: string) {
+  async listDocuments(userId: string) {
+    return this.cloudStore.listDocuments(userId);
+  }
+
+  async renameDocument(userId: string, documentId: string, title: string) {
+    return this.cloudStore.renameDocument(userId, documentId, title);
+  }
+
+  async deleteDocument(userId: string, documentId: string) {
+    return this.cloudStore.deleteDocument(userId, documentId);
+  }
+
+  async importDocuments(userId: string, documents: LectureDocument[]) {
+    return this.cloudStore.importDocuments(userId, documents);
+  }
+
+  async retryStructure(jobId: string, userId: string) {
     const { job, source } = await this.recoverJob(jobId);
-    if (!job) {
+    if (!job || job.userId !== userId) {
       throw new RetryJobNotFoundError("Processing job not found for retry");
     }
 
@@ -242,6 +265,7 @@ export class JobStore {
       job.canRetryFromTranscript = false;
       job.canRetryFromSource = false;
       await this.fileStore.saveDocument(document);
+      await this.cloudStore.saveDocument(job.userId, document);
       await this.fileStore.deleteTranscriptFallback(jobId);
       await this.persistJob(job);
       this.log("retry completed", {
@@ -259,6 +283,10 @@ export class JobStore {
       job.failureStage = "structuring";
       job.canRetryFromTranscript = Boolean(job.transcript);
       job.canRetryFromSource = false;
+      if (job.document) {
+        await this.fileStore.saveDocument(job.document);
+        await this.cloudStore.saveDocument(job.userId, job.document);
+      }
       await this.persistJob(job);
       this.log("retry failed", {
         jobId,
@@ -271,7 +299,28 @@ export class JobStore {
   }
 
   private async persistJob(job: InternalJob) {
+    job.updatedAt = new Date().toISOString();
     await this.fileStore.saveJobSnapshot(job.jobId, job);
+    await this.cloudStore.upsertJob({
+      id: job.jobId,
+      userId: job.userId,
+      documentId: job.documentId,
+      status: job.status,
+      stage: job.stage,
+      progress: job.progress,
+      error: job.error,
+      failureKind: job.failureKind,
+      failureStage: job.failureStage,
+      attemptCount: job.attemptCount,
+      canRetryFromTranscript: Boolean(job.canRetryFromTranscript),
+      canRetryFromSource: Boolean(job.canRetryFromSource),
+      sourceType: job.sourceType,
+      sourceFileMetadata: job.sourceFiles.map((sourceFile) => ({
+        fileName: sourceFile.fileName,
+      })),
+      createdAt: job.createdAt,
+      updatedAt: job.updatedAt,
+    });
   }
 
   private log(message: string, metadata: Record<string, unknown>) {
@@ -330,6 +379,7 @@ export class JobStore {
       const documentId = fallback.documentId ?? randomUUID();
       const recoveredJob: InternalJob = {
         jobId,
+        userId: "recovered-unknown-user",
         documentId,
         sourceFiles: [],
         sourceType: fallback.sourceType,
@@ -343,6 +393,7 @@ export class JobStore {
         failureStage: "structuring",
         canRetryFromTranscript: true,
         canRetryFromSource: false,
+        updatedAt: fallback.createdAt,
         document: createEmptyLectureDocument({
           id: documentId,
           sourceType: fallback.sourceType,
@@ -434,6 +485,7 @@ export class JobStore {
       job.canRetryFromSource = false;
 
       await this.fileStore.saveDocument(document);
+      await this.cloudStore.saveDocument(job.userId, document);
       await this.persistJob(job);
       this.log("job completed", {
         jobId,
@@ -485,6 +537,10 @@ export class JobStore {
           durationSeconds: job.durationSeconds,
           createdAt: job.createdAt,
         });
+      }
+      if (job.document) {
+        await this.fileStore.saveDocument(job.document);
+        await this.cloudStore.saveDocument(job.userId, job.document);
       }
       await this.persistJob(job);
       this.log("job failed", {

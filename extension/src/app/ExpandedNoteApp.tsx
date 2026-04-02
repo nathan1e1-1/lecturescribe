@@ -4,6 +4,7 @@ import type { LectureDocument } from "@lecturescribe/shared";
 
 import { downloadDocx } from "../lib/api";
 import { getDocument, saveExportMetadata } from "../lib/db";
+import { AUTH_SESSION_KEY, loadAuthSession } from "../lib/storage";
 import { ResultPage } from "../popup/pages/ResultPage";
 
 interface ExpandedNoteAppProps {
@@ -13,11 +14,57 @@ interface ExpandedNoteAppProps {
 export const ExpandedNoteApp = ({ documentId }: ExpandedNoteAppProps) => {
   const [document, setDocument] = useState<LectureDocument | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [hasAuthSession, setHasAuthSession] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+
+    const syncAuthState = async () => {
+      const session = await loadAuthSession();
+      if (!mounted) {
+        return;
+      }
+
+      setHasAuthSession(Boolean(session));
+      if (!session) {
+        setDocument(null);
+        setErrorMessage("Sign in from the side panel to view saved lecture notes.");
+      }
+    };
+
+    const listener = (
+      changes: Record<string, chrome.storage.StorageChange>,
+      areaName: string,
+    ) => {
+      if (areaName !== "local" || !(AUTH_SESSION_KEY in changes)) {
+        return;
+      }
+
+      const nextSession = changes[AUTH_SESSION_KEY]?.newValue ?? null;
+      setHasAuthSession(Boolean(nextSession));
+      if (!nextSession) {
+        setDocument(null);
+        setErrorMessage("Sign in from the side panel to view saved lecture notes.");
+      }
+    };
+
+    void syncAuthState();
+    chrome.storage.onChanged.addListener(listener);
+
+    return () => {
+      mounted = false;
+      chrome.storage.onChanged.removeListener(listener);
+    };
+  }, []);
 
   useEffect(() => {
     let mounted = true;
 
     const loadDocument = async () => {
+      if (hasAuthSession === false) {
+        return;
+      }
+
       if (!documentId) {
         setErrorMessage("No lecture document was selected for expansion.");
         return;
@@ -29,7 +76,7 @@ export const ExpandedNoteApp = ({ documentId }: ExpandedNoteAppProps) => {
       }
 
       if (!stored) {
-        setErrorMessage("This lecture note could not be found in local history.");
+        setErrorMessage("This lecture note could not be found in your saved library.");
         return;
       }
 
@@ -42,7 +89,7 @@ export const ExpandedNoteApp = ({ documentId }: ExpandedNoteAppProps) => {
     return () => {
       mounted = false;
     };
-  }, [documentId]);
+  }, [documentId, hasAuthSession]);
 
   const exportDocument = async (currentDocument: LectureDocument) => {
     const blob = await downloadDocx(currentDocument);
@@ -77,7 +124,9 @@ export const ExpandedNoteApp = ({ documentId }: ExpandedNoteAppProps) => {
       <div className="mx-auto max-w-3xl px-6 py-8">
         <section className="rounded-[28px] border border-ink/10 bg-paper p-6 shadow-card">
           <p className="text-xs uppercase tracking-[0.3em] text-ink/45">Expanded Note</p>
-          <h1 className="mt-2 font-display text-4xl text-ink">Loading lecture note</h1>
+          <h1 className="mt-2 font-display text-4xl text-ink">
+            {hasAuthSession === false ? "Sign in required" : "Loading lecture note"}
+          </h1>
         </section>
       </div>
     );

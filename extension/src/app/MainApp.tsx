@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
+  type AuthSession,
   createEmptyLectureDocument,
   type JobStatusResponse,
   type LectureDocument,
@@ -9,25 +10,43 @@ import {
 import {
   ApiError,
   createJob,
+  deleteDocumentFromServer,
   downloadDocx,
+  fetchDocuments,
   getJobStatus,
+  importLocalNotes,
+  renameDocument as renameRemoteDocument,
+  resetPassword,
   retryStructuring,
+  signIn,
+  signOut,
+  signUp,
 } from "../lib/api";
 import {
+  clearCachedLibrary,
   deleteDocument,
   deleteRecording,
   getDocument,
   getRecording,
   listDocuments,
+  replaceDocuments,
   saveDocument,
   saveExportMetadata,
   saveRecording,
   saveTranscriptFallback,
-  updateDocumentTitle,
 } from "../lib/db";
-import { clearSessionSnapshot, loadSessionSnapshot, saveSessionSnapshot } from "../lib/storage";
+import {
+  clearAuthSession,
+  clearSessionSnapshot,
+  hasImportedLocalNotes,
+  loadAuthSession,
+  loadSessionSnapshot,
+  markLocalNotesImported,
+  saveSessionSnapshot,
+} from "../lib/storage";
 import { usePopupStore } from "../store/popupStore";
 import type { AppSession } from "../types/session";
+import { AuthPage } from "../popup/pages/AuthPage";
 import { HistoryPage } from "../popup/pages/HistoryPage";
 import { HomePage } from "../popup/pages/HomePage";
 import { PermissionPage } from "../popup/pages/PermissionPage";
@@ -114,6 +133,9 @@ const buildReconnectMessage = (kind: AppSession["retryableErrorKind"]) => {
   return "LectureScribe is reconnecting to the backend. Processing will resume automatically when the server is reachable again.";
 };
 
+const isUnauthorizedApiError = (error: unknown): error is ApiError =>
+  error instanceof ApiError && error.kind === "unauthorized";
+
 export const MainApp = () => {
   const {
     session,
@@ -134,13 +156,37 @@ export const MainApp = () => {
   } = usePopupStore();
   const [currentDocument, setCurrentDocument] = useState<LectureDocument | null>(null);
   const [uiError, setUiError] = useState<string | null>(null);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
+  const [authSession, setAuthSession] = useState<AuthSession | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
   const [hydrated, setHydrated] = useState(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const recorderChunksRef = useRef<Blob[]>([]);
 
-  const refreshDocuments = async () => {
-    setDocuments(await listDocuments());
+  const refreshDocuments = async (nextAuthSession?: AuthSession | null) => {
+    const effectiveSession = nextAuthSession ?? authSession;
+    if (!effectiveSession) {
+      setDocuments([]);
+      return;
+    }
+
+    const remoteDocuments = await fetchDocuments();
+    await replaceDocuments(remoteDocuments);
+    setDocuments(remoteDocuments);
+  };
+
+  const handleUnauthorized = async (message = "Sign in to continue.") => {
+    await clearAuthSession();
+    await clearSessionSnapshot();
+    await clearCachedLibrary();
+    setAuthSession(null);
+    setDocuments([]);
+    setCurrentDocument(null);
+    setSelectedDocumentId(null);
+    setSession(null);
+    setInfoMessage(null);
+    setUiError(message);
   };
 
   const clearLocalRecorder = () => {
@@ -148,6 +194,19 @@ export const MainApp = () => {
     recorderChunksRef.current = [];
     mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
     mediaStreamRef.current = null;
+  };
+
+  const syncCloudDocuments = async (nextAuthSession: AuthSession) => {
+    const cachedDocuments = await listDocuments();
+    const alreadyImported = await hasImportedLocalNotes(nextAuthSession.user.id);
+
+    if (!alreadyImported && cachedDocuments.length > 0) {
+      await importLocalNotes(cachedDocuments);
+      await markLocalNotesImported(nextAuthSession.user.id);
+      setInfoMessage("Imported your earlier local lecture notes into your account.");
+    }
+
+    await refreshDocuments(nextAuthSession);
   };
 
   const computeElapsedSeconds = (current: AppSession | null) => {
@@ -169,15 +228,16 @@ export const MainApp = () => {
     let mounted = true;
 
     const hydrate = async () => {
-      const [savedDocuments, snapshot] = await Promise.all([
+      const [savedDocuments, snapshot, savedAuthSession] = await Promise.all([
         listDocuments(),
         loadSessionSnapshot(),
+        loadAuthSession(),
       ]);
       if (!mounted) {
         return;
       }
 
-      setDocuments(savedDocuments);
+      setAuthSession(savedAuthSession);
 
       if (
         snapshot &&
@@ -191,6 +251,30 @@ export const MainApp = () => {
       } else {
         setSession(snapshot);
         setSelectedDocumentId(snapshot?.documentId ?? null);
+      }
+
+      if (savedAuthSession) {
+        try {
+          const alreadyImported = await hasImportedLocalNotes(savedAuthSession.user.id);
+          if (!alreadyImported && savedDocuments.length > 0) {
+            await importLocalNotes(savedDocuments);
+            await markLocalNotesImported(savedAuthSession.user.id);
+            setInfoMessage("Imported your earlier local lecture notes into your account.");
+          }
+
+          await refreshDocuments(savedAuthSession);
+        } catch (error) {
+          if (error instanceof ApiError && error.kind === "unauthorized") {
+            await handleUnauthorized(error.message);
+          } else {
+            setDocuments(savedDocuments);
+            setUiError(
+              error instanceof Error ? error.message : "Unable to load your cloud lecture history.",
+            );
+          }
+        }
+      } else {
+        setDocuments([]);
       }
 
       setHydrated(true);
@@ -225,7 +309,8 @@ export const MainApp = () => {
         return;
       }
 
-      const stored = await getDocument(targetId);
+      const inMemory = documents.find((document) => document.id === targetId) ?? null;
+      const stored = inMemory ?? (await getDocument(targetId));
       if (!stored) {
         setCurrentDocument(null);
         const latestSession = usePopupStore.getState().session;
@@ -248,7 +333,7 @@ export const MainApp = () => {
     };
 
     void maybeLoadDocument();
-  }, [hydrated, selectedDocumentId, session?.documentId, setSelectedDocumentId, setSession]);
+  }, [documents, hydrated, selectedDocumentId, session?.documentId, setSelectedDocumentId, setSession]);
 
   const filteredDocuments = useMemo(() => {
     const normalized = searchQuery.trim().toLowerCase();
@@ -388,6 +473,11 @@ export const MainApp = () => {
         }
 
         if (error instanceof ApiError) {
+          if (error.kind === "unauthorized") {
+            await handleUnauthorized(error.message);
+            return;
+          }
+
           if (error.kind === "network_unavailable") {
             setSession({
               ...latestSession,
@@ -430,7 +520,10 @@ export const MainApp = () => {
           ...latestSession,
           status: "error",
           connectionState: "connected",
-          retryableErrorKind: error instanceof ApiError ? error.kind : "server_error",
+          retryableErrorKind:
+            error instanceof ApiError && error.kind !== "unauthorized"
+              ? error.kind
+              : "server_error",
           failureKind: latestSession.failureKind,
           retryMode:
             error instanceof ApiError && error.kind === "retry_unavailable"
@@ -519,7 +612,13 @@ export const MainApp = () => {
   };
 
   const startRecording = async () => {
+    if (!authSession) {
+      await handleUnauthorized();
+      return;
+    }
+
     setUiError(null);
+    setInfoMessage(null);
     setActiveTab("home");
     setSelectedDocumentId(null);
     const sessionId = crypto.randomUUID();
@@ -671,11 +770,19 @@ export const MainApp = () => {
         return;
       }
 
+      if (isUnauthorizedApiError(error)) {
+        await handleUnauthorized(error.message);
+        return;
+      }
+
       setSession({
         ...current,
         status: "error",
         connectionState: "connected",
-        retryableErrorKind: error instanceof ApiError ? error.kind : "server_error",
+        retryableErrorKind:
+          error instanceof ApiError && error.kind !== "unauthorized"
+            ? error.kind
+            : "server_error",
         failureKind: undefined,
         retryMode: undefined,
         lastKnownJobStage: "uploaded",
@@ -728,11 +835,19 @@ export const MainApp = () => {
         return;
       }
 
+      if (isUnauthorizedApiError(error)) {
+        await handleUnauthorized(error.message);
+        return;
+      }
+
       setSession({
         ...current,
         status: "error",
         connectionState: "connected",
-        retryableErrorKind: error instanceof ApiError ? error.kind : "server_error",
+        retryableErrorKind:
+          error instanceof ApiError && error.kind !== "unauthorized"
+            ? error.kind
+            : "server_error",
         failureKind: undefined,
         retryMode: undefined,
         lastKnownJobStage: "uploaded",
@@ -747,7 +862,13 @@ export const MainApp = () => {
       return;
     }
 
+    if (!authSession) {
+      await handleUnauthorized();
+      return;
+    }
+
     setUiError(null);
+    setInfoMessage(null);
     setActiveTab("home");
     setSelectedDocumentId(null);
     const nextSession: AppSession = {
@@ -800,11 +921,19 @@ export const MainApp = () => {
         processingStageStartedAt: nextSession.processingStageStartedAt ?? nowIso(),
       });
     } catch (error) {
+      if (isUnauthorizedApiError(error)) {
+        await handleUnauthorized(error.message);
+        return;
+      }
+
       setSession({
         ...nextSession,
         status: "error",
         connectionState: "connected",
-        retryableErrorKind: error instanceof ApiError ? error.kind : "server_error",
+        retryableErrorKind:
+          error instanceof ApiError && error.kind !== "unauthorized"
+            ? error.kind
+            : "server_error",
         failureKind: undefined,
         retryMode: undefined,
         processingStageStartedAt: nowIso(),
@@ -828,19 +957,30 @@ export const MainApp = () => {
   };
 
   const exportDocument = async (document: LectureDocument) => {
-    const blob = await downloadDocx(document);
-    const fileName = `${document.title} - ${document.createdAt.slice(0, 10)}.docx`;
-    const url = URL.createObjectURL(blob);
-    const link = window.document.createElement("a");
-    link.href = url;
-    link.download = fileName;
-    link.click();
-    URL.revokeObjectURL(url);
-    await saveExportMetadata({
-      documentId: document.id,
-      fileName,
-      exportedAt: new Date().toISOString(),
-    });
+    setUiError(null);
+
+    try {
+      const blob = await downloadDocx(document);
+      const fileName = `${document.title} - ${document.createdAt.slice(0, 10)}.docx`;
+      const url = URL.createObjectURL(blob);
+      const link = window.document.createElement("a");
+      link.href = url;
+      link.download = fileName;
+      link.click();
+      URL.revokeObjectURL(url);
+      await saveExportMetadata({
+        documentId: document.id,
+        fileName,
+        exportedAt: new Date().toISOString(),
+      });
+    } catch (error) {
+      if (isUnauthorizedApiError(error)) {
+        await handleUnauthorized(error.message);
+        return;
+      }
+
+      setUiError(error instanceof Error ? error.message : "Unable to export this lecture.");
+    }
   };
 
   const retryCurrentStructuring = async () => {
@@ -884,6 +1024,11 @@ export const MainApp = () => {
         processingStageStartedAt: nowIso(),
       });
     } catch (error) {
+      if (isUnauthorizedApiError(error)) {
+        await handleUnauthorized(error.message);
+        return;
+      }
+
       const latest = usePopupStore.getState().session ?? latestSession;
       setSession({
         ...latest,
@@ -892,7 +1037,10 @@ export const MainApp = () => {
           error instanceof ApiError && error.kind === "network_unavailable"
             ? "reconnecting"
             : "connected",
-        retryableErrorKind: error instanceof ApiError ? error.kind : "server_error",
+        retryableErrorKind:
+          error instanceof ApiError && error.kind !== "unauthorized"
+            ? error.kind
+            : "server_error",
         failureKind: latest.failureKind,
         retryMode:
           error instanceof ApiError && error.kind === "retry_unavailable"
@@ -917,25 +1065,121 @@ export const MainApp = () => {
       return;
     }
 
-    await updateDocumentTitle(document.id, nextTitle);
-    await refreshDocuments();
-    if (selectedDocumentId === document.id) {
-      const updated = await getDocument(document.id);
-      setCurrentDocument(updated ?? null);
+    setUiError(null);
+
+    try {
+      const updated = await renameRemoteDocument(document.remoteDocumentId ?? document.id, nextTitle);
+      await refreshDocuments();
+      if (selectedDocumentId === document.id) {
+        setCurrentDocument(normalizeStoredDocument(updated));
+      }
+    } catch (error) {
+      if (isUnauthorizedApiError(error)) {
+        await handleUnauthorized(error.message);
+        return;
+      }
+
+      setUiError(error instanceof Error ? error.message : "Unable to rename this lecture.");
     }
   };
 
   const removeDocument = async (document: LectureDocument) => {
-    const confirmed = window.confirm(`Delete "${document.title}" from local history?`);
+    const confirmed = window.confirm(`Delete "${document.title}" from your cloud history?`);
     if (!confirmed) {
       return;
     }
 
-    await deleteDocument(document.id);
-    await refreshDocuments();
-    if (selectedDocumentId === document.id) {
+    setUiError(null);
+
+    try {
+      await deleteDocumentFromServer(document.remoteDocumentId ?? document.id);
+      await deleteDocument(document.id);
+      await refreshDocuments();
+      if (selectedDocumentId === document.id) {
+        setSelectedDocumentId(null);
+        setCurrentDocument(null);
+      }
+    } catch (error) {
+      if (isUnauthorizedApiError(error)) {
+        await handleUnauthorized(error.message);
+        return;
+      }
+
+      setUiError(error instanceof Error ? error.message : "Unable to delete this lecture.");
+    }
+  };
+
+  const handleSignIn = async (input: { email: string; password: string }) => {
+    setAuthBusy(true);
+    setUiError(null);
+    setInfoMessage(null);
+
+    try {
+      const nextSession = await signIn(input);
+      setAuthSession(nextSession);
+      await syncCloudDocuments(nextSession);
+      setActiveTab("home");
       setSelectedDocumentId(null);
       setCurrentDocument(null);
+    } catch (error) {
+      setUiError(error instanceof Error ? error.message : "Unable to sign in.");
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSignUp = async (input: { email: string; password: string }) => {
+    setAuthBusy(true);
+    setUiError(null);
+    setInfoMessage(null);
+
+    try {
+      const response = await signUp(input);
+      setInfoMessage(response.message);
+    } catch (error) {
+      setUiError(error instanceof Error ? error.message : "Unable to create your account.");
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleResetPassword = async (input: { email: string }) => {
+    setAuthBusy(true);
+    setUiError(null);
+    setInfoMessage(null);
+
+    try {
+      const response = await resetPassword(input.email);
+      setInfoMessage(response.message);
+    } catch (error) {
+      setUiError(error instanceof Error ? error.message : "Unable to send a reset email.");
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setAuthBusy(true);
+    setUiError(null);
+    setInfoMessage(null);
+
+    try {
+      await signOut();
+    } catch (error) {
+      if (!isUnauthorizedApiError(error)) {
+        setUiError(error instanceof Error ? error.message : "Unable to sign out cleanly.");
+      }
+    } finally {
+      await clearSessionSnapshot();
+      await clearCachedLibrary();
+      setAuthSession(null);
+      setDocuments([]);
+      setCurrentDocument(null);
+      setSelectedDocumentId(null);
+      setSearchQuery("");
+      setSession(null);
+      clearUploadQueue();
+      setAuthBusy(false);
     }
   };
 
@@ -955,35 +1199,68 @@ export const MainApp = () => {
             <p className="text-xs uppercase tracking-[0.3em] text-ink/45">LectureScribe</p>
             <p className="mt-1 font-display text-2xl text-ink">Side Panel Workspace</p>
           </div>
-          <nav className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab("home");
-                if (!selectedDocumentId) {
-                  return;
-                }
-                setSelectedDocumentId(null);
-              }}
-              className={`rounded-full px-4 py-2 text-sm ${
-                activeTab === "home" ? "bg-pine text-paper" : "border border-ink/10 text-ink"
-              }`}
-            >
-              Home
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab("history")}
-              className={`rounded-full px-4 py-2 text-sm ${
-                activeTab === "history" ? "bg-pine text-paper" : "border border-ink/10 text-ink"
-              }`}
-            >
-              History
-            </button>
-          </nav>
+          {authSession ? (
+            <div className="flex items-center gap-3">
+              <nav className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab("home");
+                    if (!selectedDocumentId) {
+                      return;
+                    }
+                    setSelectedDocumentId(null);
+                  }}
+                  className={`rounded-full px-4 py-2 text-sm ${
+                    activeTab === "home" ? "bg-pine text-paper" : "border border-ink/10 text-ink"
+                  }`}
+                >
+                  Home
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("history")}
+                  className={`rounded-full px-4 py-2 text-sm ${
+                    activeTab === "history" ? "bg-pine text-paper" : "border border-ink/10 text-ink"
+                  }`}
+                >
+                  History
+                </button>
+              </nav>
+              <button
+                type="button"
+                onClick={() => {
+                  void handleSignOut();
+                }}
+                disabled={authBusy}
+                className="rounded-full border border-ink/10 px-4 py-2 text-sm text-ink disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                Sign Out
+              </button>
+            </div>
+          ) : (
+            <p className="text-sm text-ink/60">Sign in to unlock cloud recording and upload.</p>
+          )}
         </header>
 
-        {visiblePage === "home" && (
+        {!authSession && (
+          <AuthPage
+            errorMessage={uiError}
+            infoMessage={infoMessage}
+            loading={authBusy}
+            onSignIn={(input) => {
+              void handleSignIn(input);
+            }}
+            onSignUp={(input) => {
+              void handleSignUp(input);
+            }}
+            onResetPassword={(input) => {
+              void handleResetPassword(input);
+            }}
+          />
+        )}
+
+        {authSession && visiblePage === "home" && (
           <HomePage
             session={session}
             errorMessage={uiError}
@@ -1004,9 +1281,9 @@ export const MainApp = () => {
           />
         )}
 
-        {visiblePage === "permission" && <PermissionPage />}
+        {authSession && visiblePage === "permission" && <PermissionPage />}
 
-        {visiblePage === "recording" && session && (
+        {authSession && visiblePage === "recording" && session && (
           <RecordingPage
             session={{
               ...session,
@@ -1024,9 +1301,9 @@ export const MainApp = () => {
           />
         )}
 
-        {visiblePage === "processing" && session && <ProcessingPage session={session} />}
+        {authSession && visiblePage === "processing" && session && <ProcessingPage session={session} />}
 
-        {visiblePage === "history" && (
+        {authSession && visiblePage === "history" && (
           <HistoryPage
             documents={filteredDocuments}
             query={searchQuery}
@@ -1041,7 +1318,7 @@ export const MainApp = () => {
           />
         )}
 
-        {visiblePage === "result" && currentDocument && (
+        {authSession && visiblePage === "result" && currentDocument && (
           <ResultPage
             document={currentDocument}
             onBack={goHome}
@@ -1069,7 +1346,7 @@ export const MainApp = () => {
           />
         )}
 
-        {visiblePage === "result" && !currentDocument && (
+        {authSession && visiblePage === "result" && !currentDocument && (
           <section className="rounded-[28px] border border-ink/10 bg-paper p-5 shadow-card">
             <p className="text-xs uppercase tracking-[0.3em] text-ink/45">Structured Notes</p>
             <h1 className="mt-2 font-display text-4xl text-ink">Loading your latest note</h1>

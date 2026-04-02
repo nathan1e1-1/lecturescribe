@@ -74,6 +74,25 @@ export const listDocuments = async () => {
   return documents.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 };
 
+export const replaceDocuments = async (documents: LectureDocument[]) => {
+  const db = await dbPromise;
+  const transaction = db.transaction("documents", "readwrite");
+  await transaction.store.clear();
+  for (const document of documents) {
+    await transaction.store.put(document);
+  }
+  await transaction.done;
+};
+
+export const clearCachedLibrary = async () => {
+  const db = await dbPromise;
+  const transaction = db.transaction(["documents", "transcripts", "exports"], "readwrite");
+  await transaction.objectStore("documents").clear();
+  await transaction.objectStore("transcripts").clear();
+  await transaction.objectStore("exports").clear();
+  await transaction.done;
+};
+
 export const deleteDocument = async (id: string) => {
   const db = await dbPromise;
   await db.delete("documents", id);
@@ -109,4 +128,3 @@ export const saveExportMetadata = async (entry: ExportEntry) => {
   const db = await dbPromise;
   await db.put("exports", entry);
 };
-

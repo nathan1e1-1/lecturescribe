@@ -61,3 +61,8 @@ Use this file to capture corrections, recurring misses, and the rules that shoul
 - Situation: After moving transcription to Groq, the app still required OpenAI for structured notes, so quota errors on the OpenAI account continued to block end-to-end testing even though the backend had already been partially provider-split.
 - Correction: Move structured-note generation behind the same provider abstraction, make Groq the default for structuring too, and make OpenAI credentials conditional instead of globally required.
 - Prevention rule: Once a pipeline is provider-split, finish the split for any remaining mandatory stages before assuming the system is testable without the original vendor. Partial abstraction still leaves hard dependencies.
+
+- Date: 2026-04-01
+- Situation: During the auth migration, the side panel correctly gated the main workspace behind sign-in, but cached lecture documents could still be read from the expanded-note tab because it loaded IndexedDB directly and sign-out did not clear the cached cloud library.
+- Correction: Clear cached cloud documents/transcripts/exports on sign-out or unauthorized session loss, and require an active auth session before the expanded-note tab will load a saved lecture.
+- Prevention rule: When moving from local-first to auth-required behavior, audit every alternate entry point and cache-backed view. Sign-out must revoke access to cached protected content, not just hide the main screen.

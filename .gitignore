@@ -9,3 +9,6 @@ extension/dist
 server/dist
 server/.data
 coverage
+.env
+.env.local
+.env.*.local

@@ -1,111 +1,363 @@
+import path from "node:path";
+
 import express from "express";
 import multer from "multer";
-import type { Request, Response } from "express";
+import { z } from "zod";
 
-import { inputSourceSchema } from "@lecturescribe/shared";
+import {
+  authCredentialsSchema,
+  importLocalDocumentsSchema,
+  inputSourceSchema,
+  refreshSessionSchema,
+  resetPasswordSchema,
+  signOutSchema,
+  updateDocumentTitleSchema,
+} from "@lecturescribe/shared";
 
+import type { AuthenticatedRequest } from "../auth/request";
+import { readBearerToken, requireAuth } from "../auth/middleware";
+import { AuthService, AuthServiceError } from "../auth/service";
+import type { CloudStore } from "../cloud/store";
+import type { Env } from "../config/env";
 import { DocxExporter } from "../documents/docx-exporter";
 import { JobStore, RetryJobNotFoundError, RetryUnavailableError } from "../jobs/job-store";
+import { createCredentialLimiter, createLimiter, validateBody, validateParams } from "../security/http";
 import { FileStore } from "../storage/file-store";
 
-const parseDuration = (value: unknown) => {
-  const numeric = Number(value);
-  return Number.isFinite(numeric) && numeric >= 0 ? numeric : 0;
+const uuidParamSchema = z.object({
+  id: z.string().uuid(),
+});
+
+const createJobSchema = z.object({
+  sourceType: inputSourceSchema,
+  durationSeconds: z.coerce.number().finite().min(0).max(8 * 60 * 60),
+});
+
+const allowedExtensions = new Set([
+  ".webm",
+  ".wav",
+  ".mp3",
+  ".m4a",
+  ".mp4",
+  ".mpeg",
+  ".ogg",
+]);
+
+const maxTotalUploadBytes = 250 * 1024 * 1024;
+
+const isAllowedAudioFile = (filename: string, mimetype: string) => {
+  const extension = path.extname(filename).toLowerCase();
+  return allowedExtensions.has(extension) || mimetype.startsWith("audio/");
 };
 
-export const createRouter = (
-  jobStore: JobStore,
-  fileStore: FileStore,
-  diagnostics?: Record<string, unknown>,
-) => {
+export const createRouter = (options: {
+  env: Env;
+  authService: AuthService;
+  cloudStore: CloudStore;
+  jobStore: JobStore;
+  fileStore: FileStore;
+  diagnostics?: Record<string, unknown>;
+}) => {
+  const { env, authService, cloudStore, jobStore, fileStore, diagnostics } = options;
   const router = express.Router();
   const uploader = multer({
     dest: fileStore.uploadDir,
-    limits: { fileSize: 250 * 1024 * 1024 },
+    limits: {
+      fileSize: 100 * 1024 * 1024,
+      files: 5,
+    },
+    fileFilter: (_req, file, callback) => {
+      if (!isAllowedAudioFile(file.originalname, file.mimetype)) {
+        callback(new multer.MulterError("LIMIT_UNEXPECTED_FILE", "audio"));
+        return;
+      }
+
+      callback(null, true);
+    },
   });
   const exporter = new DocxExporter();
+  const credentialLimiter = createCredentialLimiter(env);
+  const refreshLimiter = createLimiter({
+    windowMs: env.AUTH_RATE_LIMIT_WINDOW_MS,
+    max: env.AUTH_REFRESH_RATE_LIMIT_MAX,
+  });
+  const jobMutationLimiter = createLimiter({
+    windowMs: env.AUTH_RATE_LIMIT_WINDOW_MS,
+    max: env.JOB_MUTATION_RATE_LIMIT_MAX,
+  });
+  const jobPollLimiter = createLimiter({
+    windowMs: env.AUTH_RATE_LIMIT_WINDOW_MS,
+    max: env.JOB_POLL_RATE_LIMIT_MAX,
+  });
+  const documentLimiter = createLimiter({
+    windowMs: env.AUTH_RATE_LIMIT_WINDOW_MS,
+    max: env.DOCUMENT_RATE_LIMIT_MAX,
+  });
+  const healthLimiter = createLimiter({
+    windowMs: env.HEALTH_RATE_LIMIT_WINDOW_MS,
+    max: env.HEALTH_RATE_LIMIT_MAX,
+  });
+  const diagnosticsLimiter = createLimiter({
+    windowMs: env.AUTH_RATE_LIMIT_WINDOW_MS,
+    max: env.DIAGNOSTICS_RATE_LIMIT_MAX,
+  });
+  const requireUser = requireAuth(authService);
 
-  router.get("/health", (_req, res) => {
+  const ensureProfile = async (req: AuthenticatedRequest) => {
+    if (!req.authUser) {
+      throw new AuthServiceError(401, "Authentication is required.");
+    }
+
+    await cloudStore.ensureProfile({
+      id: req.authUser.id,
+      email: req.authUser.email,
+    });
+  };
+
+  router.get("/health", healthLimiter, (_req, res) => {
     res.json({ ok: true });
   });
 
   if (diagnostics) {
-    router.get("/diagnostics", (_req, res) => {
+    router.get("/diagnostics", diagnosticsLimiter, (_req, res) => {
       res.json(diagnostics);
     });
   }
 
-  router.post("/api/jobs", uploader.array("audio"), async (req: Request, res: Response) => {
-    const sourceType = inputSourceSchema.safeParse(req.body.sourceType);
-    if (!sourceType.success) {
-      return res.status(400).json({ error: "invalid sourceType" });
-    }
-
-    const files = req.files as Express.Multer.File[] | undefined;
-    if (!files || files.length === 0) {
-      return res.status(400).json({ error: "audio file is required" });
-    }
-
-    if (sourceType.data === "microphone" && files.length !== 1) {
-      return res.status(400).json({ error: "microphone jobs require exactly one audio file" });
-    }
-
-    const job = jobStore.createJob({
-      sourceFiles: files.map((file) => ({
-        filePath: file.path,
-        fileName: file.originalname,
-      })),
-      sourceType: sourceType.data,
-      durationSeconds: parseDuration(req.body.durationSeconds),
-    });
-    res.status(202).json(job);
-  });
-
-  router.get("/api/jobs/:id", async (req, res) => {
-    const job = await jobStore.getJob(req.params.id);
-    if (!job) {
-      return res.status(404).json({ error: "job not found" });
-    }
-
-    res.json(job);
-  });
-
-  router.post("/api/jobs/:id/retry-structure", async (req, res) => {
+  router.post("/api/auth/sign-up", credentialLimiter, validateBody(authCredentialsSchema), async (req, res) => {
     try {
-      const job = await jobStore.retryStructure(req.params.id);
-      res.json(job);
+      const result = await authService.signUp(req.body);
+      res.status(202).json(result);
     } catch (error) {
-      const message = error instanceof Error ? error.message : "retry failed";
-      if (error instanceof RetryJobNotFoundError) {
-        return res.status(404).json({ error: message });
-      }
-
-      if (error instanceof RetryUnavailableError) {
-        return res.status(409).json({ error: message });
-      }
-
-      return res.status(500).json({ error: message });
+      const status = error instanceof AuthServiceError ? error.status : 400;
+      res.status(status).json({ error: error instanceof Error ? error.message : "Unable to sign up." });
     }
   });
 
-  router.get("/api/documents/:id/export/docx", async (req, res) => {
-    const document = await jobStore.getDocument(req.params.id);
-    if (!document) {
-      return res.status(404).json({ error: "document not found" });
+  router.post("/api/auth/sign-in", credentialLimiter, validateBody(authCredentialsSchema), async (req, res) => {
+    try {
+      const session = await authService.signIn(req.body);
+      await cloudStore.ensureProfile({ id: session.user.id, email: session.user.email });
+      res.json({ session });
+    } catch (error) {
+      const status = error instanceof AuthServiceError ? error.status : 401;
+      res.status(status).json({ error: error instanceof Error ? error.message : "Unable to sign in." });
     }
-
-    const buffer = await exporter.export(document);
-    const safeName = document.title.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "");
-    res.setHeader(
-      "Content-Disposition",
-      `attachment; filename="${safeName || "lecture"}-${document.createdAt.slice(0, 10)}.docx"`,
-    );
-    res.setHeader(
-      "Content-Type",
-      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    );
-    res.send(buffer);
   });
+
+  router.post(
+    "/api/auth/reset-password",
+    credentialLimiter,
+    validateBody(resetPasswordSchema),
+    async (req, res) => {
+      try {
+        const result = await authService.resetPassword(req.body);
+        res.json(result);
+      } catch (error) {
+        const status = error instanceof AuthServiceError ? error.status : 400;
+        res.status(status).json({ error: error instanceof Error ? error.message : "Unable to reset password." });
+      }
+    },
+  );
+
+  router.post("/api/auth/refresh", refreshLimiter, validateBody(refreshSessionSchema), async (req, res) => {
+    try {
+      const session = await authService.refresh(req.body);
+      await cloudStore.ensureProfile({ id: session.user.id, email: session.user.email });
+      res.json({ session });
+    } catch (error) {
+      const status = error instanceof AuthServiceError ? error.status : 401;
+      res.status(status).json({ error: error instanceof Error ? error.message : "Unable to refresh session." });
+    }
+  });
+
+  router.post("/api/auth/sign-out", refreshLimiter, validateBody(signOutSchema), async (req, res) => {
+    try {
+      const result = await authService.signOut({
+        ...req.body,
+        accessToken: readBearerToken(req.header("authorization")) ?? undefined,
+      });
+      res.json(result);
+    } catch (error) {
+      const status = error instanceof AuthServiceError ? error.status : 400;
+      res.status(status).json({ error: error instanceof Error ? error.message : "Unable to sign out." });
+    }
+  });
+
+  router.get("/api/documents", documentLimiter, requireUser, async (req: AuthenticatedRequest, res) => {
+    await ensureProfile(req);
+    const documents = await jobStore.listDocuments(req.authUser!.id);
+    res.json({ documents });
+  });
+
+  router.post(
+    "/api/auth/import-local-notes",
+    jobMutationLimiter,
+    requireUser,
+    validateBody(importLocalDocumentsSchema),
+    async (req: AuthenticatedRequest, res) => {
+      await ensureProfile(req);
+      const imported = await jobStore.importDocuments(req.authUser!.id, req.body.documents);
+      res.status(201).json({ documents: imported });
+    },
+  );
+
+  router.get(
+    "/api/documents/:id",
+    documentLimiter,
+    validateParams(uuidParamSchema),
+    requireUser,
+    async (req: AuthenticatedRequest, res) => {
+      const documentId = req.params.id as string;
+      const document = await jobStore.getDocument(documentId, req.authUser!.id);
+      if (!document) {
+        return res.status(404).json({ error: "Document not found." });
+      }
+
+      return res.json({ document });
+    },
+  );
+
+  router.patch(
+    "/api/documents/:id",
+    documentLimiter,
+    validateParams(uuidParamSchema),
+    requireUser,
+    validateBody(updateDocumentTitleSchema),
+    async (req: AuthenticatedRequest, res) => {
+      const documentId = req.params.id as string;
+      const document = await jobStore.renameDocument(req.authUser!.id, documentId, req.body.title);
+      if (!document) {
+        return res.status(404).json({ error: "Document not found." });
+      }
+
+      return res.json({ document });
+    },
+  );
+
+  router.delete(
+    "/api/documents/:id",
+    documentLimiter,
+    validateParams(uuidParamSchema),
+    requireUser,
+    async (req: AuthenticatedRequest, res) => {
+      const documentId = req.params.id as string;
+      const deleted = await jobStore.deleteDocument(req.authUser!.id, documentId);
+      if (!deleted) {
+        return res.status(404).json({ error: "Document not found." });
+      }
+
+      return res.status(204).send();
+    },
+  );
+
+  router.post(
+    "/api/jobs",
+    jobMutationLimiter,
+    requireUser,
+    uploader.array("audio"),
+    async (req: AuthenticatedRequest, res) => {
+      await ensureProfile(req);
+
+      const parsed = createJobSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid job request." });
+      }
+
+      const files = (req.files as Express.Multer.File[] | undefined) ?? [];
+      if (files.length === 0) {
+        return res.status(400).json({ error: "At least one audio file is required." });
+      }
+
+      if (parsed.data.sourceType === "microphone" && files.length !== 1) {
+        return res.status(400).json({ error: "Microphone jobs require exactly one audio file." });
+      }
+
+      const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+      if (totalBytes > maxTotalUploadBytes) {
+        return res.status(413).json({ error: "The combined upload is too large." });
+      }
+
+      const job = jobStore.createJob({
+        userId: req.authUser!.id,
+        sourceFiles: files.map((file) => ({
+          filePath: file.path,
+          fileName: file.originalname,
+        })),
+        sourceType: parsed.data.sourceType,
+        durationSeconds: parsed.data.durationSeconds,
+      });
+
+      return res.status(202).json(job);
+    },
+  );
+
+  router.get(
+    "/api/jobs/:id",
+    jobPollLimiter,
+    validateParams(uuidParamSchema),
+    requireUser,
+    async (req: AuthenticatedRequest, res) => {
+      const jobId = req.params.id as string;
+      const job = await jobStore.getJob(jobId, req.authUser!.id);
+      if (!job) {
+        return res.status(404).json({ error: "Processing job not found." });
+      }
+
+      return res.json(job);
+    },
+  );
+
+  router.post(
+    "/api/jobs/:id/retry-structure",
+    jobMutationLimiter,
+    validateParams(uuidParamSchema),
+    requireUser,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const jobId = req.params.id as string;
+        const job = await jobStore.retryStructure(jobId, req.authUser!.id);
+        return res.json(job);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Retry failed.";
+        if (error instanceof RetryJobNotFoundError) {
+          return res.status(404).json({ error: message });
+        }
+
+        if (error instanceof RetryUnavailableError) {
+          return res.status(409).json({ error: message });
+        }
+
+        return res.status(500).json({ error: message });
+      }
+    },
+  );
+
+  router.get(
+    "/api/documents/:id/export/docx",
+    documentLimiter,
+    validateParams(uuidParamSchema),
+    requireUser,
+    async (req: AuthenticatedRequest, res) => {
+      const documentId = req.params.id as string;
+      const document = await jobStore.getDocument(documentId, req.authUser!.id);
+      if (!document) {
+        return res.status(404).json({ error: "Document not found." });
+      }
+
+      const buffer = await exporter.export(document);
+      const safeName = document.title.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "");
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${safeName || "lecture"}-${document.createdAt.slice(0, 10)}.docx"`,
+      );
+      res.setHeader(
+        "Content-Type",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      );
+      res.send(buffer);
+    },
+  );
 
   return router;
 };
