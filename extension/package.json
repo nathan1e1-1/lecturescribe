@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@lecturescribe/shared": "*",
+    "@supabase/supabase-js": "^2.101.1",
     "idb": "^8.0.2",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
@@ -28,4 +29,3 @@
     "vite": "^6.0.5"
   }
 }
-

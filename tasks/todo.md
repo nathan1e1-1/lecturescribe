@@ -187,3 +187,16 @@
 - Outcome: Moved live microphone capture out of the side panel and into a dedicated extension popup recorder window. The side panel now stays on Home during active recording, reacts to recorder session changes through `chrome.storage.local`, and offers a `Focus Recorder` action while the popup owns permission, timer, pause/resume, stop, and short completion behavior. The finalized recorder blob now reuses the authenticated upload pipeline before the popup auto-closes.
 - Verification: `npm run test` passed with 46/46 server tests when rerun outside the sandbox so router tests could open local listeners. `npm run typecheck` passed across `shared`, `server`, and `extension`. `npm run build` passed and produced the new `dist/src/recorder/index.html` plus recorder bundle. `npm run security:scan` passed with no hardcoded secrets and no server-only env leakage into `extension/dist`.
 - Risks or follow-ups: Manual Chrome verification is still required for the live recorder-window behavior itself: microphone prompt, timer/pause/resume, minimize-and-continue recording, side-panel banner/focus action, stop handoff into processing, auto-close, permission denial, and recorder-window-close cleanup.
+
+## Google Sign-In
+
+- [x] Add Google OAuth client support in the extension using Supabase public config plus Chrome identity permissions and callback handling
+- [x] Extend the auth screen and session flow so users can continue with Google inside the side-panel auth shell
+- [x] Reuse the existing authenticated import/history bootstrap after Google sign-in and keep sign-out behavior consistent
+- [x] Document required Supabase redirect configuration and rerun verification commands
+
+## Google Sign-In Review
+
+- Outcome: Added Google OAuth sign-in to the side-panel auth screen using Supabase’s public extension config plus Chrome’s identity callback flow. LectureScribe now supports `Continue with Google` alongside email/password, saves the resulting Supabase session into the same extension auth storage, and reuses the existing cloud-history bootstrap/import flow after Google sign-in. Sign-out now clears the local Supabase OAuth state too.
+- Verification: `npm run test` passed with 49/49 server tests when rerun outside the sandbox so router tests could open local listeners. `npm run typecheck` passed across `shared`, `server`, and `extension`. `npm run build` passed across the full workspace and produced the updated extension bundle with `identity` permission. `npm run security:scan` passed with no hardcoded secrets and no server-only env leakage into `extension/dist`.
+- Risks or follow-ups: Live Google sign-in still requires Supabase dashboard setup for the extension callback URL. Add `https://YOUR_EXTENSION_ID.chromiumapp.org/supabase-auth` to Supabase Authentication -> URL Configuration for the currently loaded unpacked extension ID before testing the Google flow in Chrome.

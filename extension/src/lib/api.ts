@@ -14,6 +14,10 @@ import {
 } from "@lecturescribe/shared";
 
 import { clearAuthSession, loadAuthSession, saveAuthSession } from "./storage";
+import {
+  clearGoogleOAuthState,
+  signInWithGoogle as startGoogleSignIn,
+} from "./supabase-auth";
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:3001";
 
@@ -160,6 +164,12 @@ export const signIn = async (input: { email: string; password: string }) => {
   return parseAuthSession(response);
 };
 
+export const signInWithGoogle = async () => {
+  const session = await startGoogleSignIn();
+  await saveAuthSession(session);
+  return session;
+};
+
 export const resetPassword = async (email: string) => {
   const response = await request("/api/auth/reset-password", {
     method: "POST",
@@ -190,6 +200,7 @@ export const signOut = async () => {
   });
 
   await clearAuthSession();
+  await clearGoogleOAuthState();
 
   if (!response.ok) {
     throw new ApiError(

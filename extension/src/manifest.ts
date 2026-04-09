@@ -5,8 +5,8 @@ export default defineManifest({
   name: "LectureScribe",
   description: "Capture lectures, structure them into study notes, and keep them locally.",
   version: "0.1.0",
-  permissions: ["storage", "sidePanel"],
-  host_permissions: ["http://localhost:3001/*"],
+  permissions: ["storage", "sidePanel", "identity"],
+  host_permissions: ["http://localhost:3001/*", "https://*.supabase.co/*"],
   action: {
     default_title: "LectureScribe",
     default_popup: "src/popup/index.html",

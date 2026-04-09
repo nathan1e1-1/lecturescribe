@@ -6,18 +6,22 @@ interface AuthPageProps {
   errorMessage?: string | null;
   infoMessage?: string | null;
   loading?: boolean;
+  googleEnabled?: boolean;
   onSignIn: (input: { email: string; password: string }) => void;
   onSignUp: (input: { email: string; password: string }) => void;
   onResetPassword: (input: { email: string }) => void;
+  onGoogleSignIn: () => void;
 }
 
 export const AuthPage = ({
   errorMessage,
   infoMessage,
   loading = false,
+  googleEnabled = false,
   onSignIn,
   onSignUp,
   onResetPassword,
+  onGoogleSignIn,
 }: AuthPageProps) => {
   const [mode, setMode] = useState<AuthMode>("sign-in");
   const [email, setEmail] = useState("");
@@ -32,8 +36,8 @@ export const AuthPage = ({
         <p className="text-xs uppercase tracking-[0.3em] text-ink/45">Account Required</p>
         <h1 className="mt-2 font-display text-4xl text-ink">Sign in to use LectureScribe</h1>
         <p className="mt-3 text-sm leading-6 text-ink/70">
-          Cloud save is now required before recording or uploading audio. Email/password is ready
-          now, and Google sign-in can be added next.
+          Cloud save is now required before recording or uploading audio. Sign in with
+          email/password or continue with Google to unlock your synced lecture library.
         </p>
 
         <div className="mt-5 flex flex-wrap gap-2">
@@ -130,6 +134,17 @@ export const AuthPage = ({
             {loading ? "Working..." : submitLabel}
           </button>
         </form>
+
+        <div className="mt-4 border-t border-ink/10 pt-4">
+          <button
+            type="button"
+            onClick={onGoogleSignIn}
+            disabled={loading || !googleEnabled}
+            className="rounded-full border border-ink/10 bg-paper px-5 py-3 text-sm text-ink disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {googleEnabled ? "Continue with Google" : "Google Sign-In Not Configured"}
+          </button>
+        </div>
       </section>
     </div>
   );

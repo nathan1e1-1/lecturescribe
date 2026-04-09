@@ -22,6 +22,7 @@ import {
   resetPassword,
   retryStructuring,
   signIn,
+  signInWithGoogle,
   signOut,
   signUp,
 } from "../lib/api";
@@ -63,6 +64,7 @@ import { HistoryPage } from "../popup/pages/HistoryPage";
 import { HomePage } from "../popup/pages/HomePage";
 import { ProcessingPage } from "../popup/pages/ProcessingPage";
 import { ResultPage } from "../popup/pages/ResultPage";
+import { isGoogleAuthConfigured } from "../lib/supabase-auth";
 const POLL_BASE_DELAY_MS = 1500;
 const POLL_MAX_DELAY_MS = 8000;
 const MAX_JOB_NOT_FOUND_POLLS = 3;
@@ -895,6 +897,25 @@ export const MainApp = () => {
     }
   };
 
+  const handleGoogleSignIn = async () => {
+    setAuthBusy(true);
+    setUiError(null);
+    setInfoMessage(null);
+
+    try {
+      const nextSession = await signInWithGoogle();
+      setAuthSession(nextSession);
+      await syncCloudDocuments(nextSession);
+      setActiveTab("home");
+      setSelectedDocumentId(null);
+      setCurrentDocument(null);
+    } catch (error) {
+      setUiError(error instanceof Error ? error.message : "Unable to sign in with Google.");
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
   const handleResetPassword = async (input: { email: string }) => {
     setAuthBusy(true);
     setUiError(null);
@@ -1000,6 +1021,7 @@ export const MainApp = () => {
             errorMessage={uiError}
             infoMessage={infoMessage}
             loading={authBusy}
+            googleEnabled={isGoogleAuthConfigured()}
             onSignIn={(input) => {
               void handleSignIn(input);
             }}
@@ -1008,6 +1030,9 @@ export const MainApp = () => {
             }}
             onResetPassword={(input) => {
               void handleResetPassword(input);
+            }}
+            onGoogleSignIn={() => {
+              void handleGoogleSignIn();
             }}
           />
         )}
