@@ -191,6 +191,16 @@ describe("createRouter", () => {
     expect(response.status).toBe(401);
   });
 
+  it("serves a friendly auth completion page for email verification", async () => {
+    const { server } = await createTestApp();
+
+    const response = await request(server).get("/auth/complete?mode=verify");
+
+    expect(response.status).toBe(200);
+    expect(response.text).toMatch(/Email verification complete/i);
+    expect(response.text).toMatch(/Return to LectureScribe and sign in/i);
+  });
+
   it("rate limits repeated sign-in attempts after five tries", async () => {
     const { server } = await createTestApp();
 

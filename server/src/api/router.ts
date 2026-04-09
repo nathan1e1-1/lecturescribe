@@ -118,6 +118,42 @@ export const createRouter = (options: {
     res.json({ ok: true });
   });
 
+  router.get("/auth/complete", (_req, res) => {
+    const mode = _req.query.mode === "reset" ? "reset" : "verify";
+    const title =
+      mode === "reset" ? "Password reset link confirmed." : "Email verification complete.";
+    const detail =
+      mode === "reset"
+        ? "Return to LectureScribe to finish resetting your password."
+        : "Return to LectureScribe and sign in with your verified account.";
+
+    res
+      .status(200)
+      .type("html")
+      .send(`<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LectureScribe Auth</title>
+    <style>
+      body { font-family: Georgia, serif; background: #f6f1e8; color: #1f2a23; margin: 0; }
+      main { max-width: 42rem; margin: 10vh auto; background: #fffdf8; border: 1px solid #d8d0c3; border-radius: 24px; padding: 2rem; box-shadow: 0 20px 40px rgba(31, 42, 35, 0.08); }
+      h1 { font-size: 2rem; margin: 0 0 1rem; }
+      p { line-height: 1.6; margin: 0.75rem 0; }
+      .hint { color: #516055; font-size: 0.95rem; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>${title}</h1>
+      <p>${detail}</p>
+      <p class="hint">You can close this tab and continue in the LectureScribe extension side panel.</p>
+    </main>
+  </body>
+</html>`);
+  });
+
   if (diagnostics) {
     router.get("/diagnostics", diagnosticsLimiter, (_req, res) => {
       res.json(diagnostics);

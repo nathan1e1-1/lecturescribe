@@ -58,6 +58,9 @@ const mapAuthError = (message: string, fallbackStatus = 400) => {
   return new AuthServiceError(fallbackStatus, message);
 };
 
+const buildAuthRedirectUrl = (env: Env, explicitUrl: string | undefined, mode: "verify" | "reset") =>
+  explicitUrl ?? `http://localhost:${env.PORT}/auth/complete?mode=${mode}`;
+
 export class SupabaseAuthService implements AuthService {
   private readonly authClient: SupabaseClient;
   private readonly adminClient: SupabaseClient;
@@ -77,6 +80,9 @@ export class SupabaseAuthService implements AuthService {
     const { error } = await this.authClient.auth.signUp({
       email: input.email,
       password: input.password,
+      options: {
+        emailRedirectTo: buildAuthRedirectUrl(this.env, this.env.AUTH_EMAIL_REDIRECT_URL, "verify"),
+      },
     });
 
     if (error) {
@@ -117,7 +123,13 @@ export class SupabaseAuthService implements AuthService {
   }
 
   async resetPassword(input: ResetPasswordInput): Promise<AuthStatus> {
-    const { error } = await this.authClient.auth.resetPasswordForEmail(input.email);
+    const { error } = await this.authClient.auth.resetPasswordForEmail(input.email, {
+      redirectTo: buildAuthRedirectUrl(
+        this.env,
+        this.env.AUTH_RESET_PASSWORD_REDIRECT_URL ?? this.env.AUTH_EMAIL_REDIRECT_URL,
+        "reset",
+      ),
+    });
 
     if (error) {
       throw mapAuthError(error.message);

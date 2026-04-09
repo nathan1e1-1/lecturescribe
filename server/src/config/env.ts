@@ -7,6 +7,8 @@ const envSchema = z
     SUPABASE_URL: z.string().url(),
     SUPABASE_ANON_KEY: z.string().min(1),
     SUPABASE_SERVICE_ROLE_KEY: z.string().min(1),
+    AUTH_EMAIL_REDIRECT_URL: z.string().url().optional(),
+    AUTH_RESET_PASSWORD_REDIRECT_URL: z.string().url().optional(),
     OPENAI_API_KEY: z.string().default(""),
     OPENAI_TRANSCRIPTION_MODEL: z.string().default("whisper-1"),
     OPENAI_STRUCTURING_MODEL: z.string().default("gpt-4.1-mini"),

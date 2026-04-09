@@ -161,3 +161,16 @@
 - Outcome: LectureScribe now requires sign-in before recording or upload, verifies Supabase-backed sessions on protected routes, persists documents and jobs in cloud storage, imports legacy local notes once per user, and clears cached cloud notes on sign-out so saved content is no longer viewable from the extension after logout. The backend now enforces route-specific rate limits, strict request validation, explicit upload constraints, a non-wildcard CORS allowlist, and automated secret/bundle scans. The repo also includes a Supabase schema and `.env.example` for local setup.
 - Verification: `npm run typecheck` passed across `shared`, `server`, and `extension`. `npm run security:scan` passed. `npm run test` passed with 38/38 server tests when rerun outside the sandbox. `npm run build` passed across the full workspace and the post-build bundle scan passed.
 - Risks or follow-ups: Live Supabase integration has not been exercised from this environment yet, so sign-up/sign-in/reset flows still need a browser pass against a configured Supabase project. Google sign-in remains deferred. Diagnostics are development-only but still expose provider/config presence, so keep them disabled in production as currently wired.
+
+## Live Supabase Auth Follow-up
+
+- [x] Add local auth email redirect configuration and a friendly completion page for verify/reset flows
+- [x] Fix cloud job persistence so processing jobs do not reference a document before the document exists in Supabase
+- [x] Run fresh targeted tests, full typecheck, and a production build for the auth-branch follow-up work
+- [x] Complete a live browser pass for sign-in and uploaded-audio processing against the configured Supabase project
+
+## Live Supabase Auth Follow-up Review
+
+- Outcome: Added local redirect configuration for Supabase auth emails, served a friendly `GET /auth/complete` landing page for verification and reset flows, and fixed the cloud persistence ordering bug so `processing_jobs` no longer violates the `document_id` foreign key during successful processing. The live browser pass reached the authenticated home screen and successfully processed uploaded audio into a saved cloud document.
+- Verification: `npm run test -w server -- src/__tests__/auth-service.test.ts src/__tests__/router.test.ts src/__tests__/job-store.test.ts` passed. `npm run typecheck` passed across `shared`, `server`, and `extension`. `npm run build` passed across the full workspace and the extension bundle secret scan passed. Live manual verification confirmed sign-in works with Supabase and uploaded-audio processing completes through the cloud-backed auth branch.
+- Risks or follow-ups: Supabase still needs the local auth completion URLs configured in `Authentication -> URL Configuration` for new verification/reset emails to land on the local completion page, and live recording from the side panel remains unreliable because the permission flow collapses back to Home.

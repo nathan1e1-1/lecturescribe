@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import type { InputSource, LectureDocument } from "@lecturescribe/shared";
 
-import { InMemoryCloudStore } from "../cloud/store";
+import { InMemoryCloudStore, type JobRecord } from "../cloud/store";
 import { JobStore } from "../jobs/job-store";
 import {
   TranscriptionRequestFailedError,
@@ -89,6 +89,19 @@ class FakeProcessor implements LectureProcessor {
   }
 }
 
+class ReferentialCloudStore extends InMemoryCloudStore {
+  override async upsertJob(record: JobRecord) {
+    if (record.documentId) {
+      const document = await this.getDocument(record.userId, record.documentId);
+      if (!document) {
+        throw new Error("Cloud job record referenced a document before it was saved.");
+      }
+    }
+
+    await super.upsertJob(record);
+  }
+}
+
 const setupStore = async (
   mode: "success" | "structure-fail" | "transcribe-fail-transient" | "transcribe-fail-auth",
 ) => {
@@ -162,6 +175,31 @@ describe("JobStore", () => {
     expect(status?.document?.topic).toBe("Cell Division");
     const stored = await store.getDocument(status!.document!.id);
     expect(stored?.title).toBe("Cell Division");
+  });
+
+  it("does not persist a cloud job record with a document id before the document exists", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lecturescribe-server-"));
+    const store = new FileStore(root);
+    await store.init();
+    const uploadPath = join(store.uploadDir, "sample.webm");
+    await writeFile(uploadPath, "audio");
+    const cloudStore = new ReferentialCloudStore();
+    await cloudStore.ensureProfile({
+      id: "11111111-1111-4111-8111-111111111111",
+      email: "student@example.com",
+    });
+    const jobs = new JobStore(new FakeProcessor("success"), store, cloudStore);
+
+    const created = jobs.createJob({
+      userId: "11111111-1111-4111-8111-111111111111",
+      sourceFiles: [{ filePath: uploadPath, fileName: "sample.webm" }],
+      sourceType: "microphone",
+      durationSeconds: 42,
+    });
+
+    const status = await waitForJobStatus(jobs, created.jobId, "completed");
+    expect(status?.status).toBe("completed");
+    expect(status?.document?.topic).toBe("Cell Division");
   });
 
   it("preserves transcript fallback when structuring fails", async () => {

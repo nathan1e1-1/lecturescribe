@@ -66,3 +66,8 @@ Use this file to capture corrections, recurring misses, and the rules that shoul
 - Situation: During the auth migration, the side panel correctly gated the main workspace behind sign-in, but cached lecture documents could still be read from the expanded-note tab because it loaded IndexedDB directly and sign-out did not clear the cached cloud library.
 - Correction: Clear cached cloud documents/transcripts/exports on sign-out or unauthorized session loss, and require an active auth session before the expanded-note tab will load a saved lecture.
 - Prevention rule: When moving from local-first to auth-required behavior, audit every alternate entry point and cache-backed view. Sign-out must revoke access to cached protected content, not just hide the main screen.
+
+- Date: 2026-04-08
+- Situation: While testing the auth branch, the side panel kept showing the old unauthenticated home screen because Chrome was still loading the unpacked extension from the main repo `extension/dist` instead of the worktree build, which also changed the effective extension ID and broke the CORS allowlist.
+- Correction: Verify the exact unpacked extension source path and active extension ID before debugging runtime auth or API issues, especially when testing from a hidden git worktree.
+- Prevention rule: For extension worktree testing, confirm Chrome is loading the intended `dist` folder and update any exact-match origin allowlists to the active extension ID before investigating app logic.

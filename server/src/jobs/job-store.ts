@@ -301,10 +301,11 @@ export class JobStore {
   private async persistJob(job: InternalJob) {
     job.updatedAt = new Date().toISOString();
     await this.fileStore.saveJobSnapshot(job.jobId, job);
+    const persistedDocumentId = job.document ? job.documentId : null;
     await this.cloudStore.upsertJob({
       id: job.jobId,
       userId: job.userId,
-      documentId: job.documentId,
+      documentId: persistedDocumentId,
       status: job.status,
       stage: job.stage,
       progress: job.progress,
