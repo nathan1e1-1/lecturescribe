@@ -3,6 +3,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   type AuthSession,
   createEmptyLectureDocument,
+  getRecorderBanner,
+  getVisiblePage,
+  isRecorderOwnedLiveStatus,
   type JobStatusResponse,
   type LectureDocument,
 } from "@lecturescribe/shared";
@@ -27,12 +30,10 @@ import {
   deleteDocument,
   deleteRecording,
   getDocument,
-  getRecording,
   listDocuments,
   replaceDocuments,
   saveDocument,
   saveExportMetadata,
-  saveRecording,
   saveTranscriptFallback,
 } from "../lib/db";
 import {
@@ -42,75 +43,29 @@ import {
   loadAuthSession,
   loadSessionSnapshot,
   markLocalNotesImported,
+  onSessionSnapshotChange,
   saveSessionSnapshot,
 } from "../lib/storage";
+import {
+  buildMicrophoneUploadErrorSession,
+  retrySavedMicrophoneProcessing,
+} from "../lib/recording-flow";
+import {
+  MAX_DURATION_SECONDS,
+  RECORDER_WINDOW_HEIGHT,
+  RECORDER_WINDOW_WIDTH,
+  WARNING_AT_SECONDS,
+} from "../lib/recording-constants";
 import { usePopupStore } from "../store/popupStore";
 import type { AppSession } from "../types/session";
 import { AuthPage } from "../popup/pages/AuthPage";
 import { HistoryPage } from "../popup/pages/HistoryPage";
 import { HomePage } from "../popup/pages/HomePage";
-import { PermissionPage } from "../popup/pages/PermissionPage";
 import { ProcessingPage } from "../popup/pages/ProcessingPage";
-import { RecordingPage } from "../popup/pages/RecordingPage";
 import { ResultPage } from "../popup/pages/ResultPage";
-
-const MAX_DURATION_SECONDS = 30 * 60;
-const WARNING_AT_SECONDS = 25 * 60;
 const POLL_BASE_DELAY_MS = 1500;
 const POLL_MAX_DELAY_MS = 8000;
 const MAX_JOB_NOT_FOUND_POLLS = 3;
-
-const getVisiblePage = (
-  session: AppSession | null,
-  activeTab: "home" | "history",
-  selectedDocumentId: string | null,
-) => {
-  if (activeTab === "history") {
-    return "history";
-  }
-
-  if (selectedDocumentId) {
-    return "result";
-  }
-
-  if (!session) {
-    return "home";
-  }
-
-  if (session.status === "requestingPermission") {
-    return "permission";
-  }
-
-  if (session.status === "recording" || session.status === "paused") {
-    return "recording";
-  }
-
-  if (session.status === "uploading" || session.status === "processing") {
-    return "processing";
-  }
-
-  if ((session.status === "ready" || session.status === "error") && session.documentId) {
-    return "result";
-  }
-
-  return "home";
-};
-
-const getFileExtension = (mimeType: string) => {
-  if (mimeType.includes("mp4")) {
-    return "mp4";
-  }
-
-  if (mimeType.includes("mpeg")) {
-    return "mp3";
-  }
-
-  if (mimeType.includes("wav")) {
-    return "wav";
-  }
-
-  return "webm";
-};
 
 const normalizeStoredDocument = (document: LectureDocument) => ({
   ...document,
@@ -160,9 +115,7 @@ export const MainApp = () => {
   const [authSession, setAuthSession] = useState<AuthSession | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
   const [hydrated, setHydrated] = useState(false);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const mediaStreamRef = useRef<MediaStream | null>(null);
-  const recorderChunksRef = useRef<Blob[]>([]);
+  const skipNextSessionPersistRef = useRef(false);
 
   const refreshDocuments = async (nextAuthSession?: AuthSession | null) => {
     const effectiveSession = nextAuthSession ?? authSession;
@@ -189,13 +142,6 @@ export const MainApp = () => {
     setUiError(message);
   };
 
-  const clearLocalRecorder = () => {
-    mediaRecorderRef.current = null;
-    recorderChunksRef.current = [];
-    mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
-    mediaStreamRef.current = null;
-  };
-
   const syncCloudDocuments = async (nextAuthSession: AuthSession) => {
     const cachedDocuments = await listDocuments();
     const alreadyImported = await hasImportedLocalNotes(nextAuthSession.user.id);
@@ -207,21 +153,6 @@ export const MainApp = () => {
     }
 
     await refreshDocuments(nextAuthSession);
-  };
-
-  const computeElapsedSeconds = (current: AppSession | null) => {
-    if (!current) {
-      return 0;
-    }
-
-    if (current.status === "recording" && current.startedAt) {
-      return (
-        current.elapsedSeconds +
-        Math.floor((Date.now() - new Date(current.startedAt).getTime()) / 1000)
-      );
-    }
-
-    return current.elapsedSeconds;
   };
 
   useEffect(() => {
@@ -245,9 +176,24 @@ export const MainApp = () => {
           snapshot.status === "paused" ||
           snapshot.status === "requestingPermission")
       ) {
-        setSession(null);
-        setUiError("Recording ended because the side panel was closed. Start a new recording to continue.");
-        await clearSessionSnapshot();
+        if (snapshot.recorderWindowId) {
+          try {
+            await chrome.windows.get(snapshot.recorderWindowId);
+            setSession(snapshot);
+            setActiveTab("home");
+            setSelectedDocumentId(null);
+          } catch {
+            setSession(null);
+            setUiError("Recording ended because the recorder window is no longer available.");
+            await clearSessionSnapshot();
+          }
+        } else {
+          setSession(null);
+          setUiError(
+            "Recording ended because the side panel was closed. Start a new recording to continue.",
+          );
+          await clearSessionSnapshot();
+        }
       } else {
         setSession(snapshot);
         setSelectedDocumentId(snapshot?.documentId ?? null);
@@ -284,12 +230,36 @@ export const MainApp = () => {
 
     return () => {
       mounted = false;
-      clearLocalRecorder();
     };
-  }, [setDocuments, setSelectedDocumentId, setSession]);
+  }, [setActiveTab, setDocuments, setSelectedDocumentId, setSession]);
+
+  useEffect(() => {
+    const unsubscribe = onSessionSnapshotChange((nextSession) => {
+      skipNextSessionPersistRef.current = true;
+      setSession(nextSession);
+
+      if (
+        nextSession &&
+        (isRecorderOwnedLiveStatus(nextSession) ||
+          nextSession.status === "uploading" ||
+          nextSession.status === "processing")
+      ) {
+        setActiveTab("home");
+        setSelectedDocumentId(null);
+        setCurrentDocument(null);
+      }
+    });
+
+    return unsubscribe;
+  }, [setActiveTab, setSelectedDocumentId, setSession]);
 
   useEffect(() => {
     if (!hydrated) {
+      return;
+    }
+
+    if (skipNextSessionPersistRef.current) {
+      skipNextSessionPersistRef.current = false;
       return;
     }
 
@@ -347,12 +317,31 @@ export const MainApp = () => {
   }, [documents, searchQuery]);
 
   const visiblePage = getVisiblePage(session, activeTab, selectedDocumentId);
+  const recorderBanner = getRecorderBanner(session);
   const sessionMatchesCurrentDocument = Boolean(
     currentDocument &&
       session?.jobId &&
       session.documentId &&
       session.documentId === currentDocument.id,
   );
+
+  const focusRecorderWindow = async () => {
+    if (!recorderBanner) {
+      return;
+    }
+
+    try {
+      await chrome.windows.update(recorderBanner.recorderWindowId, { focused: true });
+    } catch (error) {
+      await clearSessionSnapshot();
+      setSession(null);
+      setUiError(
+        error instanceof Error
+          ? `LectureScribe could not find the recorder window: ${error.message}`
+          : "LectureScribe could not find the recorder window.",
+      );
+    }
+  };
 
   const handleJobStatus = async (
     result: JobStatusResponse,
@@ -541,77 +530,7 @@ export const MainApp = () => {
     };
   }, [session]);
 
-  useEffect(() => {
-    if (session?.status !== "recording") {
-      return;
-    }
-
-    const interval = window.setInterval(() => {
-      const latestSession = usePopupStore.getState().session;
-      if (!latestSession || latestSession.status !== "recording") {
-        return;
-      }
-
-      const elapsedSeconds = computeElapsedSeconds(latestSession);
-      if (!latestSession.warningIssued && elapsedSeconds >= latestSession.warningAtSeconds) {
-        setSession({
-          ...latestSession,
-          warningIssued: true,
-        });
-      }
-
-      if (elapsedSeconds >= latestSession.maxDurationSeconds) {
-        void stopRecording();
-      }
-    }, 1000);
-
-    return () => {
-      window.clearInterval(interval);
-    };
-  }, [session?.status]);
-
-  const uploadRecordingBlob = async (input: {
-    sessionId: string;
-    blob: Blob;
-    mimeType: string;
-    elapsedSeconds: number;
-  }) => {
-    const created = await createJob({
-      sourceType: "microphone",
-      durationSeconds: input.elapsedSeconds,
-      audioFiles: [
-        {
-          blob: input.blob,
-          name: `lecture.${getFileExtension(input.mimeType)}`,
-        },
-      ],
-    });
-
-    const latestSession = usePopupStore.getState().session;
-    if (!latestSession || latestSession.sessionId !== input.sessionId) {
-      return;
-    }
-
-    setSession({
-      ...latestSession,
-      sourceType: "microphone",
-      status: "processing",
-      jobId: created.jobId,
-      connectionState: "connected",
-      retryableErrorKind: undefined,
-      failureKind: undefined,
-      retryMode: undefined,
-      consecutivePollFailures: 0,
-      lastKnownJobStage: "uploaded",
-      processingStage: "uploaded",
-      processingProgress: 15,
-      processingStartedAt: latestSession.processingStartedAt ?? nowIso(),
-      processingStageStartedAt: latestSession.processingStageStartedAt ?? nowIso(),
-      error: undefined,
-    });
-  };
-
-  const startRecording = async () => {
+  const openRecordingWindow = async () => {
     if (!authSession) {
       await handleUnauthorized();
       return;
@@ -621,186 +540,38 @@ export const MainApp = () => {
     setInfoMessage(null);
     setActiveTab("home");
     setSelectedDocumentId(null);
-    const sessionId = crypto.randomUUID();
-    setSession({
-      sessionId,
-      sourceType: "microphone",
-      status: "requestingPermission",
-      startedAt: null,
-      elapsedSeconds: 0,
-      maxDurationSeconds: MAX_DURATION_SECONDS,
-      warningAtSeconds: WARNING_AT_SECONDS,
-      warningIssued: false,
-    });
+
+    const latestSession = usePopupStore.getState().session;
+    if (isRecorderOwnedLiveStatus(latestSession) && latestSession?.recorderWindowId) {
+      try {
+        await chrome.windows.update(latestSession.recorderWindowId, { focused: true });
+        return;
+      } catch {
+        await clearSessionSnapshot();
+        setSession(null);
+      }
+    }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mimeType =
-        ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find((candidate) =>
-          MediaRecorder.isTypeSupported(candidate),
-        ) ?? "";
-
-      const recorder = new MediaRecorder(stream, { mimeType: mimeType || undefined });
-      recorderChunksRef.current = [];
-      recorder.ondataavailable = (event) => {
-        if (event.data.size > 0) {
-          recorderChunksRef.current.push(event.data);
-        }
-      };
-      recorder.start(1000);
-      mediaRecorderRef.current = recorder;
-      mediaStreamRef.current = stream;
-
-      setSession({
-        sessionId,
-        sourceType: "microphone",
-        status: "recording",
-        startedAt: new Date().toISOString(),
-        elapsedSeconds: 0,
-        maxDurationSeconds: MAX_DURATION_SECONDS,
-        warningAtSeconds: WARNING_AT_SECONDS,
-        warningIssued: false,
+      await chrome.windows.create({
+        url: chrome.runtime.getURL("src/recorder/index.html"),
+        type: "popup",
+        width: RECORDER_WINDOW_WIDTH,
+        height: RECORDER_WINDOW_HEIGHT,
+        focused: true,
       });
     } catch (error) {
-      clearLocalRecorder();
-      setSession(null);
       setUiError(
         error instanceof Error
-          ? `Microphone permission was not granted: ${error.message}`
-          : "Microphone permission was not granted.",
+          ? `LectureScribe could not open the recorder window: ${error.message}`
+          : "LectureScribe could not open the recorder window.",
       );
-    }
-  };
-
-  const pauseRecording = async () => {
-    const recorder = mediaRecorderRef.current;
-    if (!recorder) {
-      setUiError("Recording is not active.");
-      return;
-    }
-
-    recorder.pause();
-    const latestSession = usePopupStore.getState().session;
-    if (!latestSession) {
-      return;
-    }
-
-    setSession({
-      ...latestSession,
-      status: "paused",
-      elapsedSeconds: computeElapsedSeconds(latestSession),
-      startedAt: null,
-    });
-  };
-
-  const resumeRecording = async () => {
-    const recorder = mediaRecorderRef.current;
-    if (!recorder) {
-      setUiError("Recording is not active.");
-      return;
-    }
-
-    recorder.resume();
-    const latestSession = usePopupStore.getState().session;
-    if (!latestSession) {
-      return;
-    }
-
-    setSession({
-      ...latestSession,
-      status: "recording",
-      startedAt: new Date().toISOString(),
-    });
-  };
-
-  const stopRecording = async () => {
-    const recorder = mediaRecorderRef.current;
-    const latestSession = usePopupStore.getState().session;
-    if (!recorder || !latestSession) {
-      setUiError("Recording is not active.");
-      return;
-    }
-
-    const elapsedSeconds = computeElapsedSeconds(latestSession);
-    const mimeType = recorder.mimeType || "audio/webm";
-
-    await new Promise<void>((resolve, reject) => {
-      recorder.onerror = () => reject(new Error("Recorder error"));
-      recorder.onstop = () => resolve();
-      recorder.stop();
-    });
-
-    const blob = new Blob(recorderChunksRef.current, { type: mimeType });
-    clearLocalRecorder();
-
-    await saveRecording({
-      sessionId: latestSession.sessionId,
-      blob,
-      mimeType,
-      createdAt: nowIso(),
-    });
-
-    setSession({
-      ...latestSession,
-      sourceType: "microphone",
-      status: "uploading",
-      connectionState: "connected",
-      retryableErrorKind: undefined,
-      consecutivePollFailures: 0,
-      lastKnownJobStage: "uploaded",
-      startedAt: null,
-      elapsedSeconds,
-      processingStage: "uploaded",
-      processingProgress: 10,
-      processingStartedAt: nowIso(),
-      processingStageStartedAt: nowIso(),
-      error: undefined,
-    });
-
-    try {
-      await uploadRecordingBlob({
-        sessionId: latestSession.sessionId,
-        blob,
-        mimeType,
-        elapsedSeconds,
-      });
-    } catch (error) {
-      const current = usePopupStore.getState().session;
-      if (!current) {
-        return;
-      }
-
-      if (isUnauthorizedApiError(error)) {
-        await handleUnauthorized(error.message);
-        return;
-      }
-
-      setSession({
-        ...current,
-        status: "error",
-        connectionState: "connected",
-        retryableErrorKind:
-          error instanceof ApiError && error.kind !== "unauthorized"
-            ? error.kind
-            : "server_error",
-        failureKind: undefined,
-        retryMode: undefined,
-        lastKnownJobStage: "uploaded",
-        processingStageStartedAt: nowIso(),
-        error: error instanceof Error ? error.message : "Upload failed",
-      });
     }
   };
 
   const retryUpload = async () => {
     const latestSession = usePopupStore.getState().session;
     if (!latestSession) {
-      return;
-    }
-
-    const entry = await getRecording(latestSession.sessionId);
-    if (!entry) {
-      setUiError("The original recording was not found locally, so there is nothing to retry.");
       return;
     }
 
@@ -823,37 +594,18 @@ export const MainApp = () => {
     });
 
     try {
-      await uploadRecordingBlob({
+      const nextSession = await retrySavedMicrophoneProcessing({
         sessionId: latestSession.sessionId,
-        blob: entry.blob,
-        mimeType: entry.mimeType,
         elapsedSeconds: latestSession.elapsedSeconds,
       });
+      setSession(nextSession);
     } catch (error) {
-      const current = usePopupStore.getState().session;
-      if (!current) {
-        return;
-      }
-
       if (isUnauthorizedApiError(error)) {
         await handleUnauthorized(error.message);
         return;
       }
 
-      setSession({
-        ...current,
-        status: "error",
-        connectionState: "connected",
-        retryableErrorKind:
-          error instanceof ApiError && error.kind !== "unauthorized"
-            ? error.kind
-            : "server_error",
-        failureKind: undefined,
-        retryMode: undefined,
-        lastKnownJobStage: "uploaded",
-        processingStageStartedAt: nowIso(),
-        error: error instanceof Error ? error.message : "Upload failed",
-      });
+      setSession(buildMicrophoneUploadErrorSession(latestSession, error));
     }
   };
 
@@ -1265,9 +1017,13 @@ export const MainApp = () => {
             session={session}
             errorMessage={uiError}
             uploadQueue={uploadQueue}
+            recorderBanner={recorderBanner}
             isDev={import.meta.env.DEV}
             onRecord={() => {
-              void startRecording();
+              void openRecordingWindow();
+            }}
+            onFocusRecorder={() => {
+              void focusRecorderWindow();
             }}
             onSelectFiles={(files) => addUploadFiles(Array.from(files ?? []))}
             onMoveUpload={moveUploadFile}
@@ -1277,26 +1033,6 @@ export const MainApp = () => {
             }}
             onRetryUpload={() => {
               void retryUpload();
-            }}
-          />
-        )}
-
-        {authSession && visiblePage === "permission" && <PermissionPage />}
-
-        {authSession && visiblePage === "recording" && session && (
-          <RecordingPage
-            session={{
-              ...session,
-              warningIssued: computeElapsedSeconds(session) >= session.warningAtSeconds,
-            }}
-            onPause={() => {
-              void pauseRecording();
-            }}
-            onResume={() => {
-              void resumeRecording();
-            }}
-            onStop={() => {
-              void stopRecording();
             }}
           />
         )}

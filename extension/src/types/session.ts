@@ -1,6 +1,7 @@
 import type { PopupSession } from "@lecturescribe/shared";
 
 export type AppSession = PopupSession & {
+  recorderWindowId?: number;
   connectionState?: "connected" | "reconnecting";
   retryableErrorKind?:
     | "network_unavailable"

@@ -174,3 +174,16 @@
 - Outcome: Added local redirect configuration for Supabase auth emails, served a friendly `GET /auth/complete` landing page for verification and reset flows, and fixed the cloud persistence ordering bug so `processing_jobs` no longer violates the `document_id` foreign key during successful processing. The live browser pass reached the authenticated home screen and successfully processed uploaded audio into a saved cloud document.
 - Verification: `npm run test -w server -- src/__tests__/auth-service.test.ts src/__tests__/router.test.ts src/__tests__/job-store.test.ts` passed. `npm run typecheck` passed across `shared`, `server`, and `extension`. `npm run build` passed across the full workspace and the extension bundle secret scan passed. Live manual verification confirmed sign-in works with Supabase and uploaded-audio processing completes through the cloud-backed auth branch.
 - Risks or follow-ups: Supabase still needs the local auth completion URLs configured in `Authentication -> URL Configuration` for new verification/reset emails to land on the local completion page, and live recording from the side panel remains unreliable because the permission flow collapses back to Home.
+
+## Recording Window Update
+
+- [x] Extract side-panel recorder view logic into a pure helper and cover the new recorder-aware behavior with automated tests
+- [x] Add a dedicated recorder window entry point and focused recorder app with home, live recording, error, and completion states
+- [x] Replace side-panel-owned live recording with popup-window launch, storage-based session sync, and a Home banner with focus action
+- [x] Reuse the existing authenticated recording upload pipeline for recorder-window handoff and verify static checks plus live Chrome behavior
+
+## Recording Window Review
+
+- Outcome: Moved live microphone capture out of the side panel and into a dedicated extension popup recorder window. The side panel now stays on Home during active recording, reacts to recorder session changes through `chrome.storage.local`, and offers a `Focus Recorder` action while the popup owns permission, timer, pause/resume, stop, and short completion behavior. The finalized recorder blob now reuses the authenticated upload pipeline before the popup auto-closes.
+- Verification: `npm run test` passed with 46/46 server tests when rerun outside the sandbox so router tests could open local listeners. `npm run typecheck` passed across `shared`, `server`, and `extension`. `npm run build` passed and produced the new `dist/src/recorder/index.html` plus recorder bundle. `npm run security:scan` passed with no hardcoded secrets and no server-only env leakage into `extension/dist`.
+- Risks or follow-ups: Manual Chrome verification is still required for the live recorder-window behavior itself: microphone prompt, timer/pause/resume, minimize-and-continue recording, side-panel banner/focus action, stop handoff into processing, auto-close, permission denial, and recorder-window-close cleanup.

@@ -1,11 +1,11 @@
-import { createServer, type Server } from "node:http";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import express from "express";
+import type { Express } from "express";
 import request from "supertest";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import type { AuthCredentials, AuthSession, AuthStatus, AuthUser, InputSource, LectureDocument, RefreshSessionInput, ResetPasswordInput, SignOutInput } from "@lecturescribe/shared";
 
@@ -103,33 +103,15 @@ class TestAuthService implements AuthService {
 }
 
 const authHeader = { Authorization: "Bearer test-access-token" };
-const activeServers = new Set<Server>();
-
-const closeServer = (server: Server) =>
-  new Promise<void>((resolve, reject) => {
-    server.close((error) => {
-      if (error) {
-        reject(error);
-        return;
-      }
-
-      resolve();
-    });
-  });
-
-afterEach(async () => {
-  await Promise.all([...activeServers].map(closeServer));
-  activeServers.clear();
-});
 
 const waitForJobStatus = async (
-  server: Server,
+  app: Express,
   jobId: string,
   expectedStatus: "completed" | "failed",
   attempts = 40,
 ) => {
   for (let attempt = 0; attempt < attempts; attempt += 1) {
-    const response = await request(server).get(`/api/jobs/${jobId}`).set(authHeader);
+    const response = await request(app).get(`/api/jobs/${jobId}`).set(authHeader);
     if (response.status === 200 && response.body.status === expectedStatus) {
       return response;
     }
@@ -174,27 +156,22 @@ const createTestApp = async (options?: {
       },
     }),
   );
-  const server = await new Promise<Server>((resolve) => {
-    const nextServer = createServer(app);
-    nextServer.listen(0, () => resolve(nextServer));
-  });
-  activeServers.add(server);
-  return { app, server, root, fileStore, authService };
+  return { app, root, fileStore, authService };
 };
 
 describe("createRouter", () => {
   it("rejects unauthenticated access to document history", async () => {
-    const { server } = await createTestApp();
+    const { app } = await createTestApp();
 
-    const response = await request(server).get("/api/documents");
+    const response = await request(app).get("/api/documents");
 
     expect(response.status).toBe(401);
   });
 
   it("serves a friendly auth completion page for email verification", async () => {
-    const { server } = await createTestApp();
+    const { app } = await createTestApp();
 
-    const response = await request(server).get("/auth/complete?mode=verify");
+    const response = await request(app).get("/auth/complete?mode=verify");
 
     expect(response.status).toBe(200);
     expect(response.text).toMatch(/Email verification complete/i);
@@ -202,10 +179,10 @@ describe("createRouter", () => {
   });
 
   it("rate limits repeated sign-in attempts after five tries", async () => {
-    const { server } = await createTestApp();
+    const { app } = await createTestApp();
 
     for (let attempt = 0; attempt < 5; attempt += 1) {
-      const response = await request(server).post("/api/auth/sign-in").send({
+      const response = await request(app).post("/api/auth/sign-in").send({
         email: "student@example.com",
         password: "password123",
       });
@@ -213,7 +190,7 @@ describe("createRouter", () => {
       expect(response.status).not.toBe(429);
     }
 
-    const blocked = await request(server).post("/api/auth/sign-in").send({
+    const blocked = await request(app).post("/api/auth/sign-in").send({
       email: "student@example.com",
       password: "password123",
     });
@@ -222,16 +199,16 @@ describe("createRouter", () => {
   });
 
   it("rejects traversal-like job identifiers before any lookup happens", async () => {
-    const { server } = await createTestApp();
+    const { app } = await createTestApp();
 
-    const response = await request(server).get("/api/jobs/%2e%2e%2fsecret");
+    const response = await request(app).get("/api/jobs/%2e%2e%2fsecret");
 
     expect(response.status).toBe(400);
   });
 
   it("accepts multiple files for upload jobs", async () => {
-    const { server } = await createTestApp();
-    const response = await request(server)
+    const { app } = await createTestApp();
+    const response = await request(app)
       .post("/api/jobs")
       .set(authHeader)
       .field("sourceType", "upload")
@@ -244,8 +221,8 @@ describe("createRouter", () => {
   });
 
   it("rejects microphone jobs with multiple files", async () => {
-    const { server } = await createTestApp();
-    const response = await request(server)
+    const { app } = await createTestApp();
+    const response = await request(app)
       .post("/api/jobs")
       .set(authHeader)
       .field("sourceType", "microphone")
@@ -258,8 +235,8 @@ describe("createRouter", () => {
   });
 
   it("serves persisted job status after a router restart", async () => {
-    const { server, root } = await createTestApp();
-    const created = await request(server)
+    const { app, root } = await createTestApp();
+    const created = await request(app)
       .post("/api/jobs")
       .set(authHeader)
       .field("sourceType", "upload")
@@ -269,7 +246,7 @@ describe("createRouter", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
 
     const restarted = await createTestApp({ root });
-    const status = await waitForJobStatus(restarted.server, created.body.jobId, "completed");
+    const status = await waitForJobStatus(restarted.app, created.body.jobId, "completed");
 
     expect(status.status).toBe(200);
     expect(status.body.status).toBe("completed");
@@ -277,8 +254,8 @@ describe("createRouter", () => {
   });
 
   it("retries structuring from persisted fallback after a router restart", async () => {
-    const { server, root } = await createTestApp({ processorMode: "structure-fail" });
-    const created = await request(server)
+    const { app, root } = await createTestApp({ processorMode: "structure-fail" });
+    const created = await request(app)
       .post("/api/jobs")
       .set(authHeader)
       .field("sourceType", "upload")
@@ -288,7 +265,7 @@ describe("createRouter", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
 
     const restarted = await createTestApp({ root, processorMode: "success" });
-    const retried = await request(restarted.server)
+    const retried = await request(restarted.app)
       .post(`/api/jobs/${created.body.jobId}/retry-structure`)
       .set(authHeader);
 
@@ -298,7 +275,7 @@ describe("createRouter", () => {
   });
 
   it("returns 409 when retry is impossible because no transcript or source audio remains", async () => {
-    const { server, fileStore } = await createTestApp();
+    const { app, fileStore } = await createTestApp();
     const jobId = "22222222-2222-4222-8222-222222222222";
     const documentId = "33333333-3333-4333-8333-333333333333";
     const createdAt = new Date().toISOString();
@@ -318,16 +295,16 @@ describe("createRouter", () => {
       error: "Connection error.",
     });
 
-    const response = await request(server).post(`/api/jobs/${jobId}/retry-structure`).set(authHeader);
+    const response = await request(app).post(`/api/jobs/${jobId}/retry-structure`).set(authHeader);
 
     expect(response.status).toBe(409);
     expect(response.body.error).toMatch(/failed before a transcript was preserved/i);
   });
 
   it("serves development diagnostics for provider wiring", async () => {
-    const { server } = await createTestApp();
+    const { app } = await createTestApp();
 
-    const response = await request(server).get("/diagnostics");
+    const response = await request(app).get("/diagnostics");
 
     expect(response.status).toBe(200);
     expect(response.body.transcription.provider).toBeTruthy();

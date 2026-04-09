@@ -2,7 +2,7 @@ import type { AuthSession } from "@lecturescribe/shared";
 
 import type { AppSession } from "../types/session";
 
-const SESSION_KEY = "lecturescribe.session";
+export const SESSION_KEY = "lecturescribe.session";
 export const AUTH_SESSION_KEY = "lecturescribe.authSession";
 const IMPORTED_USERS_KEY = "lecturescribe.importedUsers";
 
@@ -17,6 +17,24 @@ export const loadSessionSnapshot = async (): Promise<AppSession | null> => {
 
 export const clearSessionSnapshot = async () => {
   await chrome.storage.local.remove(SESSION_KEY);
+};
+
+export const onSessionSnapshotChange = (listener: (session: AppSession | null) => void) => {
+  const wrapped = (
+    changes: Record<string, chrome.storage.StorageChange>,
+    areaName: string,
+  ) => {
+    if (areaName !== "local" || !(SESSION_KEY in changes)) {
+      return;
+    }
+
+    listener((changes[SESSION_KEY]?.newValue as AppSession | undefined) ?? null);
+  };
+
+  chrome.storage.onChanged.addListener(wrapped);
+  return () => {
+    chrome.storage.onChanged.removeListener(wrapped);
+  };
 };
 
 export const saveAuthSession = async (session: AuthSession) => {

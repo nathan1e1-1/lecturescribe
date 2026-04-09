@@ -1,5 +1,4 @@
-import type { PopupSession } from "@lecturescribe/shared";
-
+import type { PopupSession, RecorderBanner } from "@lecturescribe/shared";
 import type { UploadQueueItem } from "../../store/popupStore";
 import { RecordButton } from "../components/RecordButton";
 import { StatusBanner } from "../components/StatusBanner";
@@ -16,8 +15,10 @@ interface HomePageProps {
   session: PopupSession | null;
   errorMessage?: string | null;
   uploadQueue: UploadQueueItem[];
+  recorderBanner: RecorderBanner | null;
   isDev: boolean;
   onRecord: () => void;
+  onFocusRecorder: () => void;
   onSelectFiles: (files: FileList | null) => void;
   onMoveUpload: (id: string, direction: -1 | 1) => void;
   onRemoveUpload: (id: string) => void;
@@ -29,8 +30,10 @@ export const HomePage = ({
   session,
   errorMessage,
   uploadQueue,
+  recorderBanner,
   isDev,
   onRecord,
+  onFocusRecorder,
   onSelectFiles,
   onMoveUpload,
   onRemoveUpload,
@@ -172,6 +175,20 @@ export const HomePage = ({
     </section>
 
     <section className="grid gap-3">
+      {recorderBanner && (
+        <div className="rounded-[28px] border border-pine/20 bg-pine/5 p-4">
+          <div className="flex items-center justify-between gap-3">
+            <StatusBanner tone="info" message={recorderBanner.message} />
+            <button
+              type="button"
+              onClick={onFocusRecorder}
+              className="shrink-0 rounded-full border border-pine/20 px-4 py-2 text-sm font-medium text-pine"
+            >
+              {recorderBanner.actionLabel}
+            </button>
+          </div>
+        </div>
+      )}
       {errorMessage && <StatusBanner tone="error" message={errorMessage} />}
       {session?.status === "error" && session.jobId && (
         <StatusBanner

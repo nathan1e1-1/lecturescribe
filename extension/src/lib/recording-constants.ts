@@ -1,0 +1,5 @@
+export const MAX_DURATION_SECONDS = 30 * 60;
+export const WARNING_AT_SECONDS = 25 * 60;
+export const RECORDER_COMPLETION_DELAY_MS = 1600;
+export const RECORDER_WINDOW_WIDTH = 460;
+export const RECORDER_WINDOW_HEIGHT = 760;
