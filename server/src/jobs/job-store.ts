@@ -477,8 +477,6 @@ export class JobStore {
       });
 
       job.document = document;
-      job.status = "completed";
-      job.stage = "completed";
       job.progress = 100;
       job.failureKind = undefined;
       job.failureStage = undefined;
@@ -487,6 +485,8 @@ export class JobStore {
 
       await this.fileStore.saveDocument(document);
       await this.cloudStore.saveDocument(job.userId, document);
+      job.status = "completed";
+      job.stage = "completed";
       await this.persistJob(job);
       this.log("job completed", {
         jobId,
@@ -495,8 +495,6 @@ export class JobStore {
     } catch (error) {
       const failureMessage = error instanceof Error ? error.message : "Processing failed";
       const classified = classifyOpenAIError(error);
-      job.status = "failed";
-      job.stage = "failed";
       job.progress = 100;
       job.error = failureMessage;
       job.failureKind =
@@ -543,6 +541,8 @@ export class JobStore {
         await this.fileStore.saveDocument(job.document);
         await this.cloudStore.saveDocument(job.userId, job.document);
       }
+      job.status = "failed";
+      job.stage = "failed";
       await this.persistJob(job);
       this.log("job failed", {
         jobId,

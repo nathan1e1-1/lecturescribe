@@ -7,7 +7,18 @@ import type { Express } from "express";
 import request from "supertest";
 import { describe, expect, it } from "vitest";
 
-import type { AuthCredentials, AuthSession, AuthStatus, AuthUser, InputSource, LectureDocument, RefreshSessionInput, ResetPasswordInput, SignOutInput } from "@lecturescribe/shared";
+import type {
+  AuthCredentials,
+  AuthSession,
+  AuthStatus,
+  AuthUser,
+  InputSource,
+  LectureDocument,
+  RefreshSessionInput,
+  ResetPasswordInput,
+  SetPasswordInput,
+  SignOutInput,
+} from "@lecturescribe/shared";
 
 import { createRouter } from "../api/router";
 import { type AuthService, AuthServiceError } from "../auth/service";
@@ -66,6 +77,8 @@ class TestAuthService implements AuthService {
     id: "11111111-1111-4111-8111-111111111111",
     email: "student@example.com",
     emailVerified: true,
+    authProviders: ["email"],
+    hasPassword: true,
   };
 
   async signUp(_input: AuthCredentials): Promise<AuthStatus> {
@@ -99,6 +112,18 @@ class TestAuthService implements AuthService {
     }
 
     throw new AuthServiceError(401, "Authentication is required.");
+  }
+
+  async getAccount(_userId: string): Promise<AuthUser> {
+    return this.validUser;
+  }
+
+  async setPassword(_userId: string, _input: SetPasswordInput): Promise<AuthUser> {
+    return {
+      ...this.validUser,
+      authProviders: ["email", "google"],
+      hasPassword: true,
+    };
   }
 }
 
@@ -196,6 +221,34 @@ describe("createRouter", () => {
     });
 
     expect(blocked.status).toBe(429);
+  });
+
+  it("returns authenticated account metadata", async () => {
+    const { app } = await createTestApp();
+
+    const response = await request(app).get("/api/auth/me").set(authHeader);
+
+    expect(response.status).toBe(200);
+    expect(response.body.user).toMatchObject({
+      email: "student@example.com",
+      authProviders: ["email"],
+      hasPassword: true,
+    });
+  });
+
+  it("allows a signed-in user to add a password", async () => {
+    const { app } = await createTestApp();
+
+    const response = await request(app)
+      .post("/api/auth/set-password")
+      .set(authHeader)
+      .send({ password: "Password123!" });
+
+    expect(response.status).toBe(200);
+    expect(response.body.user).toMatchObject({
+      authProviders: ["email", "google"],
+      hasPassword: true,
+    });
   });
 
   it("rejects traversal-like job identifiers before any lookup happens", async () => {

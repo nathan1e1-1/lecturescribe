@@ -200,3 +200,30 @@
 - Outcome: Added Google OAuth sign-in to the side-panel auth screen using Supabase’s public extension config plus Chrome’s identity callback flow. LectureScribe now supports `Continue with Google` alongside email/password, saves the resulting Supabase session into the same extension auth storage, and reuses the existing cloud-history bootstrap/import flow after Google sign-in. Sign-out now clears the local Supabase OAuth state too.
 - Verification: `npm run test` passed with 49/49 server tests when rerun outside the sandbox so router tests could open local listeners. `npm run typecheck` passed across `shared`, `server`, and `extension`. `npm run build` passed across the full workspace and produced the updated extension bundle with `identity` permission. `npm run security:scan` passed with no hardcoded secrets and no server-only env leakage into `extension/dist`.
 - Risks or follow-ups: Live Google sign-in still requires Supabase dashboard setup for the extension callback URL. Add `https://YOUR_EXTENSION_ID.chromiumapp.org/supabase-auth` to Supabase Authentication -> URL Configuration for the currently loaded unpacked extension ID before testing the Google flow in Chrome.
+
+## Google Sign-In Live Follow-up
+
+- [x] Verify that the extension build includes the public Supabase config needed for Google OAuth
+- [x] Confirm the OAuth launch failure is happening at the Chrome identity/Supabase callback boundary
+- [x] Improve the user-facing Google OAuth error guidance with the exact callback URL shape
+- [x] Re-run extension verification after the live follow-up fix
+
+## Google Sign-In Live Follow-up Review
+
+- Outcome: Fixed the extension build so it reads the worktree-root public `VITE_*` Supabase config, then tightened the Google OAuth error handling so Chrome’s generic “auth page couldn’t be loaded” failure now points back to the exact Supabase dashboard setup needed for the extension callback flow.
+- Verification: `npm run typecheck -w extension` passed. `npm run build -w extension` passed. The rebuilt extension bundle contains the public Supabase project config and the updated Google OAuth guidance.
+- Risks or follow-ups: The remaining requirement is external setup in Supabase: enable the Google provider and add the active extension callback URL (`https://<extension-id>.chromiumapp.org/supabase-auth`) to Authentication -> URL Configuration before retrying the live flow.
+
+## Google Auth Hardening + Same-Email Account Linking
+
+- [x] Harden stored auth-session loading so malformed client state is cleared instead of being reused
+- [x] Make extension-side Google sign-out local-only after backend sign-out and remove the extra browser-client logout dependency
+- [x] Add backend-backed account metadata plus a protected password-setup flow for signed-in users
+- [x] Add signed-in account management UI with connected methods, connect-Google, and add-password actions
+- [x] Add regression coverage for auth-session hardening and account-linking flows, then re-run verification
+
+## Google Auth Hardening + Same-Email Account Linking Review
+
+- Outcome: LectureScribe now validates stored auth sessions before reuse, clears malformed auth state locally, and treats extension-side Google logout as local cleanup instead of calling the browser Supabase client sign-out path. The signed-in header now exposes an account sheet with connected login methods, `Connect Google`, and in-app password setup for Google-first accounts. The backend now serves authenticated account metadata and a protected password-setup endpoint so the extension can keep provider/linking state authoritative without inventing a separate profile merge model.
+- Verification: `npm run build -w shared` passed. `npm run typecheck` passed across `shared`, `server`, and `extension`. `npm run build` passed across the full workspace. `npm run security:scan` passed. `npm run test` passed with 54/54 server tests when rerun outside the sandbox so the router suite could open local listeners.
+- Risks or follow-ups: Same-email linking depends on Supabase Google provider setup plus manual linking being enabled in Supabase for the signed-in `Connect Google` action. Cross-email account merge/linking is still intentionally deferred.

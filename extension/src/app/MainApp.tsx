@@ -15,12 +15,15 @@ import {
   createJob,
   deleteDocumentFromServer,
   downloadDocx,
+  fetchAuthUser,
   fetchDocuments,
   getJobStatus,
   importLocalNotes,
+  linkGoogle,
   renameDocument as renameRemoteDocument,
   resetPassword,
   retryStructuring,
+  setPassword,
   signIn,
   signInWithGoogle,
   signOut,
@@ -60,6 +63,7 @@ import {
 import { usePopupStore } from "../store/popupStore";
 import type { AppSession } from "../types/session";
 import { AuthPage } from "../popup/pages/AuthPage";
+import { AccountSheet } from "../popup/pages/AccountSheet";
 import { HistoryPage } from "../popup/pages/HistoryPage";
 import { HomePage } from "../popup/pages/HomePage";
 import { ProcessingPage } from "../popup/pages/ProcessingPage";
@@ -116,6 +120,9 @@ export const MainApp = () => {
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [authSession, setAuthSession] = useState<AuthSession | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [accountError, setAccountError] = useState<string | null>(null);
+  const [accountInfo, setAccountInfo] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(false);
   const skipNextSessionPersistRef = useRef(false);
 
@@ -136,6 +143,9 @@ export const MainApp = () => {
     await clearSessionSnapshot();
     await clearCachedLibrary();
     setAuthSession(null);
+    setAccountOpen(false);
+    setAccountError(null);
+    setAccountInfo(null);
     setDocuments([]);
     setCurrentDocument(null);
     setSelectedDocumentId(null);
@@ -203,14 +213,20 @@ export const MainApp = () => {
 
       if (savedAuthSession) {
         try {
+          const nextSession = await fetchAuthUser();
+          if (!mounted) {
+            return;
+          }
+
+          setAuthSession(nextSession);
           const alreadyImported = await hasImportedLocalNotes(savedAuthSession.user.id);
           if (!alreadyImported && savedDocuments.length > 0) {
             await importLocalNotes(savedDocuments);
-            await markLocalNotesImported(savedAuthSession.user.id);
+            await markLocalNotesImported(nextSession.user.id);
             setInfoMessage("Imported your earlier local lecture notes into your account.");
           }
 
-          await refreshDocuments(savedAuthSession);
+          await refreshDocuments(nextSession);
         } catch (error) {
           if (error instanceof ApiError && error.kind === "unauthorized") {
             await handleUnauthorized(error.message);
@@ -867,6 +883,8 @@ export const MainApp = () => {
     setAuthBusy(true);
     setUiError(null);
     setInfoMessage(null);
+    setAccountError(null);
+    setAccountInfo(null);
 
     try {
       const nextSession = await signIn(input);
@@ -886,6 +904,8 @@ export const MainApp = () => {
     setAuthBusy(true);
     setUiError(null);
     setInfoMessage(null);
+    setAccountError(null);
+    setAccountInfo(null);
 
     try {
       const response = await signUp(input);
@@ -901,6 +921,8 @@ export const MainApp = () => {
     setAuthBusy(true);
     setUiError(null);
     setInfoMessage(null);
+    setAccountError(null);
+    setAccountInfo(null);
 
     try {
       const nextSession = await signInWithGoogle();
@@ -920,6 +942,8 @@ export const MainApp = () => {
     setAuthBusy(true);
     setUiError(null);
     setInfoMessage(null);
+    setAccountError(null);
+    setAccountInfo(null);
 
     try {
       const response = await resetPassword(input.email);
@@ -935,6 +959,8 @@ export const MainApp = () => {
     setAuthBusy(true);
     setUiError(null);
     setInfoMessage(null);
+    setAccountError(null);
+    setAccountInfo(null);
 
     try {
       await signOut();
@@ -946,12 +972,65 @@ export const MainApp = () => {
       await clearSessionSnapshot();
       await clearCachedLibrary();
       setAuthSession(null);
+      setAccountOpen(false);
       setDocuments([]);
       setCurrentDocument(null);
       setSelectedDocumentId(null);
       setSearchQuery("");
       setSession(null);
       clearUploadQueue();
+      setAuthBusy(false);
+    }
+  };
+
+  const handleConnectGoogle = async () => {
+    if (!authSession) {
+      await handleUnauthorized();
+      return;
+    }
+
+    setAuthBusy(true);
+    setAccountError(null);
+    setAccountInfo(null);
+
+    try {
+      const nextSession = await linkGoogle(authSession);
+      setAuthSession(nextSession);
+      setAccountInfo("Google sign-in is now connected to this LectureScribe account.");
+    } catch (error) {
+      if (isUnauthorizedApiError(error)) {
+        await handleUnauthorized(error.message);
+        return;
+      }
+
+      setAccountError(error instanceof Error ? error.message : "Unable to connect Google sign-in.");
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleAddPassword = async (password: string) => {
+    if (!authSession) {
+      await handleUnauthorized();
+      return;
+    }
+
+    setAuthBusy(true);
+    setAccountError(null);
+    setAccountInfo(null);
+
+    try {
+      const nextUser = await setPassword(password);
+      setAuthSession({ ...authSession, user: nextUser });
+      setAccountInfo("Email and password sign-in is now connected to this account.");
+    } catch (error) {
+      if (isUnauthorizedApiError(error)) {
+        await handleUnauthorized(error.message);
+        return;
+      }
+
+      setAccountError(error instanceof Error ? error.message : "Unable to add password sign-in.");
+    } finally {
       setAuthBusy(false);
     }
   };
@@ -1000,16 +1079,45 @@ export const MainApp = () => {
                   History
                 </button>
               </nav>
-              <button
-                type="button"
-                onClick={() => {
-                  void handleSignOut();
-                }}
-                disabled={authBusy}
-                className="rounded-full border border-ink/10 px-4 py-2 text-sm text-ink disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                Sign Out
-              </button>
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountOpen((current) => !current);
+                    setAccountError(null);
+                    setAccountInfo(null);
+                  }}
+                  disabled={authBusy}
+                  className="rounded-full border border-ink/10 px-4 py-2 text-sm text-ink disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  Account
+                </button>
+                {accountOpen && (
+                  <AccountSheet
+                    email={authSession.user.email}
+                    authProviders={authSession.user.authProviders}
+                    hasPassword={authSession.user.hasPassword}
+                    googleEnabled={isGoogleAuthConfigured()}
+                    loading={authBusy}
+                    errorMessage={accountError}
+                    infoMessage={accountInfo}
+                    onClose={() => {
+                      setAccountOpen(false);
+                      setAccountError(null);
+                      setAccountInfo(null);
+                    }}
+                    onConnectGoogle={() => {
+                      void handleConnectGoogle();
+                    }}
+                    onAddPassword={(password) => {
+                      void handleAddPassword(password);
+                    }}
+                    onSignOut={() => {
+                      void handleSignOut();
+                    }}
+                  />
+                )}
+              </div>
             </div>
           ) : (
             <p className="text-sm text-ink/60">Sign in to unlock cloud recording and upload.</p>

@@ -1,4 +1,4 @@
-import type { AuthSession } from "@lecturescribe/shared";
+import { parseStoredAuthSession, type AuthSession } from "@lecturescribe/shared";
 
 import type { AppSession } from "../types/session";
 
@@ -43,7 +43,16 @@ export const saveAuthSession = async (session: AuthSession) => {
 
 export const loadAuthSession = async (): Promise<AuthSession | null> => {
   const result = await chrome.storage.local.get(AUTH_SESSION_KEY);
-  return (result[AUTH_SESSION_KEY] as AuthSession | undefined) ?? null;
+  const parsed = parseStoredAuthSession(result[AUTH_SESSION_KEY]);
+  if (parsed) {
+    return parsed;
+  }
+
+  if (result[AUTH_SESSION_KEY] !== undefined) {
+    await chrome.storage.local.remove(AUTH_SESSION_KEY);
+  }
+
+  return null;
 };
 
 export const clearAuthSession = async () => {

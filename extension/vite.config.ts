@@ -7,6 +7,7 @@ import { defineConfig } from "vite";
 import manifest from "./src/manifest";
 
 export default defineConfig({
+  envDir: "..",
   plugins: [react(), crx({ manifest })],
   build: {
     rollupOptions: {

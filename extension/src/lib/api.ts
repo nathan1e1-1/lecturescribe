@@ -1,5 +1,6 @@
 import {
   authCredentialsSchema,
+  authUserEnvelopeSchema,
   authSessionEnvelopeSchema,
   authStatusSchema,
   importLocalDocumentsSchema,
@@ -7,6 +8,7 @@ import {
   jobStatusResponseSchema,
   refreshSessionSchema,
   resetPasswordSchema,
+  setPasswordSchema,
   type AuthSession,
   type InputSource,
   type LectureDocument,
@@ -16,6 +18,7 @@ import {
 import { clearAuthSession, loadAuthSession, saveAuthSession } from "./storage";
 import {
   clearGoogleOAuthState,
+  linkGoogleIdentity as startGoogleLink,
   signInWithGoogle as startGoogleSignIn,
 } from "./supabase-auth";
 
@@ -56,6 +59,11 @@ const parseAuthSession = async (response: Response) => {
   return payload.session;
 };
 
+const parseAuthUser = async (response: Response) => {
+  const payload = authUserEnvelopeSchema.parse(await response.json());
+  return payload.user;
+};
+
 const request = async (path: string, init?: RequestInit) => {
   try {
     return await fetch(`${API_BASE_URL}${path}`, init);
@@ -66,6 +74,42 @@ const request = async (path: string, init?: RequestInit) => {
         ? `LectureScribe could not reach the backend: ${error.message}`
         : "LectureScribe could not reach the backend.",
     );
+  }
+};
+
+const requestAccountUser = async (accessToken: string) => {
+  const response = await request("/api/auth/me", {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+
+  if (!response.ok) {
+    throw new ApiError(
+      response.status === 401 ? "unauthorized" : "server_error",
+      await parseErrorMessage(response, "Unable to load your account."),
+      response.status,
+    );
+  }
+
+  return parseAuthUser(response);
+};
+
+const tryRefreshAccountUser = async (session: AuthSession) => {
+  try {
+    const user = await requestAccountUser(session.accessToken);
+    const nextSession = { ...session, user };
+    await saveAuthSession(nextSession);
+    return nextSession;
+  } catch (error) {
+    if (
+      error instanceof ApiError &&
+      (error.kind === "network_unavailable" || error.kind === "server_error")
+    ) {
+      return session;
+    }
+
+    throw error;
   }
 };
 
@@ -167,7 +211,7 @@ export const signIn = async (input: { email: string; password: string }) => {
 export const signInWithGoogle = async () => {
   const session = await startGoogleSignIn();
   await saveAuthSession(session);
-  return session;
+  return tryRefreshAccountUser(session);
 };
 
 export const resetPassword = async (email: string) => {
@@ -202,6 +246,10 @@ export const signOut = async () => {
   await clearAuthSession();
   await clearGoogleOAuthState();
 
+  if (response.status === 401) {
+    return { ok: true, message: "Signed out." } as const;
+  }
+
   if (!response.ok) {
     throw new ApiError(
       "server_error",
@@ -211,6 +259,42 @@ export const signOut = async () => {
   }
 
   return authStatusSchema.parse(await response.json());
+};
+
+export const fetchAuthUser = async () => {
+  const session = await ensureValidSession();
+  return tryRefreshAccountUser(session);
+};
+
+export const setPassword = async (password: string) => {
+  const response = await authorizedFetch("/api/auth/set-password", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(setPasswordSchema.parse({ password })),
+  });
+
+  if (!response.ok) {
+    throw new ApiError(
+      response.status === 401 ? "unauthorized" : "server_error",
+      await parseErrorMessage(response, "Unable to add password sign-in."),
+      response.status,
+    );
+  }
+
+  const user = await parseAuthUser(response);
+  const session = await loadAuthSession();
+  if (session) {
+    await saveAuthSession({ ...session, user });
+  }
+  return user;
+};
+
+export const linkGoogle = async (currentSession: AuthSession) => {
+  const session = await startGoogleLink(currentSession);
+  await saveAuthSession(session);
+  return tryRefreshAccountUser(session);
 };
 
 export const fetchDocuments = async () => {

@@ -10,6 +10,7 @@ import {
   inputSourceSchema,
   refreshSessionSchema,
   resetPasswordSchema,
+  setPasswordSchema,
   signOutSchema,
   updateDocumentTitleSchema,
 } from "@lecturescribe/shared";
@@ -219,6 +220,37 @@ export const createRouter = (options: {
       res.status(status).json({ error: error instanceof Error ? error.message : "Unable to sign out." });
     }
   });
+
+  router.get("/api/auth/me", refreshLimiter, requireUser, async (req: AuthenticatedRequest, res) => {
+    try {
+      const user = await authService.getAccount(req.authUser!.id);
+      await cloudStore.ensureProfile({ id: user.id, email: user.email });
+      res.json({ user });
+    } catch (error) {
+      const status = error instanceof AuthServiceError ? error.status : 400;
+      res.status(status).json({ error: error instanceof Error ? error.message : "Unable to load your account." });
+    }
+  });
+
+  router.post(
+    "/api/auth/set-password",
+    createLimiter({
+      windowMs: env.AUTH_RATE_LIMIT_WINDOW_MS,
+      max: env.AUTH_RATE_LIMIT_MAX_ATTEMPTS,
+    }),
+    requireUser,
+    validateBody(setPasswordSchema),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const user = await authService.setPassword(req.authUser!.id, req.body);
+        await cloudStore.ensureProfile({ id: user.id, email: user.email });
+        res.json({ user });
+      } catch (error) {
+        const status = error instanceof AuthServiceError ? error.status : 400;
+        res.status(status).json({ error: error instanceof Error ? error.message : "Unable to set your password." });
+      }
+    },
+  );
 
   router.get("/api/documents", documentLimiter, requireUser, async (req: AuthenticatedRequest, res) => {
     await ensureProfile(req);

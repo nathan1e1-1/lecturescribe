@@ -8,6 +8,7 @@ import type {
   AuthUser,
   RefreshSessionInput,
   ResetPasswordInput,
+  SetPasswordInput,
   SignOutInput,
 } from "@lecturescribe/shared";
 
@@ -30,16 +31,69 @@ export interface AuthService {
   refresh(input: RefreshSessionInput): Promise<AuthSession>;
   signOut(input: SignOutInput & { accessToken?: string }): Promise<AuthStatus>;
   verifyAccessToken(token: string): Promise<AuthUser>;
+  getAccount(userId: string): Promise<AuthUser>;
+  setPassword(userId: string, input: SetPasswordInput): Promise<AuthUser>;
 }
 
-const buildAuthUser = (user: {
+type SupabaseIdentity = {
+  provider?: string | null;
+};
+
+type SupabaseAuthUser = {
   id: string;
   email?: string | null;
   email_confirmed_at?: string | null;
-}): AuthUser => ({
-  id: user.id,
-  email: user.email ?? "",
-  emailVerified: Boolean(user.email_confirmed_at),
+  identities?: SupabaseIdentity[] | null;
+  app_metadata?: {
+    provider?: string | null;
+    providers?: string[] | null;
+  } | null;
+};
+
+const normalizeProviders = (providers: Iterable<string | null | undefined>) => {
+  const values = new Set<"email" | "google">();
+
+  for (const provider of providers) {
+    if (provider === "email" || provider === "google") {
+      values.add(provider);
+    }
+  }
+
+  return [...values];
+};
+
+const buildAuthUser = (
+  user: SupabaseAuthUser,
+  options?: {
+    forcePassword?: boolean;
+  },
+): AuthUser => {
+  const providers = normalizeProviders([
+    ...(user.app_metadata?.providers ?? []),
+    user.app_metadata?.provider,
+    ...(user.identities?.map((identity) => identity.provider) ?? []),
+  ]);
+
+  if (options?.forcePassword && user.email) {
+    providers.unshift("email");
+  }
+
+  const dedupedProviders = normalizeProviders(providers);
+
+  return {
+    id: user.id,
+    email: user.email ?? "",
+    emailVerified: Boolean(user.email_confirmed_at),
+    authProviders: dedupedProviders,
+    hasPassword: options?.forcePassword ? true : dedupedProviders.includes("email"),
+  };
+};
+
+const buildAuthSession = (session: { access_token: string; refresh_token: string; expires_at?: number | null }, user: SupabaseAuthUser): AuthSession => ({
+  accessToken: session.access_token,
+  refreshToken: session.refresh_token,
+  expiresAt: new Date((session.expires_at ?? 0) * 1000).toISOString(),
+  user: buildAuthUser(user),
 });
 
 const mapAuthError = (message: string, fallbackStatus = 400) => {
@@ -114,12 +168,7 @@ export class SupabaseAuthService implements AuthService {
       throw new AuthServiceError(403, "Verify your email before signing in.");
     }
 
-    return {
-      accessToken: data.session.access_token,
-      refreshToken: data.session.refresh_token,
-      expiresAt: new Date(data.session.expires_at! * 1000).toISOString(),
-      user,
-    };
+    return buildAuthSession(data.session, data.user);
   }
 
   async resetPassword(input: ResetPasswordInput): Promise<AuthStatus> {
@@ -159,12 +208,7 @@ export class SupabaseAuthService implements AuthService {
       throw new AuthServiceError(403, "Verify your email before signing in.");
     }
 
-    return {
-      accessToken: data.session.access_token,
-      refreshToken: data.session.refresh_token,
-      expiresAt: new Date(data.session.expires_at! * 1000).toISOString(),
-      user,
-    };
+    return buildAuthSession(data.session, data.user);
   }
 
   async signOut(input: SignOutInput & { accessToken?: string }): Promise<AuthStatus> {
@@ -192,9 +236,40 @@ export class SupabaseAuthService implements AuthService {
         id: String(payload.sub),
         email: String(payload.email ?? ""),
         emailVerified: Boolean(payload.email_confirmed_at),
+        authProviders: [],
+        hasPassword: false,
       };
     } catch {
       throw new AuthServiceError(401, "Your session is not valid anymore. Please sign in again.");
     }
+  }
+
+  async getAccount(userId: string): Promise<AuthUser> {
+    const { data, error } = await this.adminClient.auth.admin.getUserById(userId);
+    if (error) {
+      throw mapAuthError(error.message, 400);
+    }
+
+    if (!data.user) {
+      throw new AuthServiceError(404, "Account not found.");
+    }
+
+    return buildAuthUser(data.user);
+  }
+
+  async setPassword(userId: string, input: SetPasswordInput): Promise<AuthUser> {
+    const { data, error } = await this.adminClient.auth.admin.updateUserById(userId, {
+      password: input.password,
+    });
+
+    if (error) {
+      throw mapAuthError(error.message, 400);
+    }
+
+    if (!data.user) {
+      throw new AuthServiceError(400, "Unable to update your account password.");
+    }
+
+    return buildAuthUser(data.user, { forcePassword: true });
   }
 }

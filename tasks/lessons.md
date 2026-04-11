@@ -71,3 +71,13 @@ Use this file to capture corrections, recurring misses, and the rules that shoul
 - Situation: While testing the auth branch, the side panel kept showing the old unauthenticated home screen because Chrome was still loading the unpacked extension from the main repo `extension/dist` instead of the worktree build, which also changed the effective extension ID and broke the CORS allowlist.
 - Correction: Verify the exact unpacked extension source path and active extension ID before debugging runtime auth or API issues, especially when testing from a hidden git worktree.
 - Prevention rule: For extension worktree testing, confirm Chrome is loading the intended `dist` folder and update any exact-match origin allowlists to the active extension ID before investigating app logic.
+
+- Date: 2026-04-09
+- Situation: Google sign-in showed as “not configured” even though `.env.local` already had the public `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` values, because the extension build was reading env files relative to `extension/` instead of the worktree root.
+- Correction: Point the extension Vite config at the repo-level env directory so browser-safe public config is actually injected into the built bundle.
+- Prevention rule: When an extension/frontend package depends on repo-root `VITE_*` variables, explicitly set the bundler env directory instead of assuming root-level env files will be discovered automatically.
+
+- Date: 2026-04-09
+- Situation: Tightening the stored auth-session schema would have signed out every upgrading user, and the new Google flow briefly made backend account hydration a hard dependency after OAuth completed.
+- Correction: Add an explicit migration path for legacy stored sessions, and treat post-OAuth account metadata refresh as best-effort when the issued session is already valid.
+- Prevention rule: When extending persisted auth state, support the previous stored shape until a migration path exists, and never put a fresh third-party login behind an immediate non-essential backend round-trip.
